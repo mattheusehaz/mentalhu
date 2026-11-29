@@ -1,0 +1,22 @@
+name: Native research preparation checks
+on:
+  pull_request:
+    paths:
+      - 'scripts/research-preparation.cjs'
+      - 'scripts/test-research-preparation.cjs'
+      - 'migrations/024_research_preparation_queue.sql'
+      - 'docs/native-research-preparation.md'
+      - '.github/workflows/research-preparation-ci.yml'
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node --check scripts/research-preparation.cjs
+      - run: node --test scripts/test-research-preparation.cjs
