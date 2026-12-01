@@ -51,6 +51,19 @@ jobs:
           node --test scripts/test-related-providers.cjs scripts/test-related-providers-geo.cjs
         env:
           TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
+      - name: Verify Barion subscriptions, grandfathering and invoice administration
+        run: |
+          node --check lib/barion.cjs
+          node --check lib/barion-pixel.cjs
+          node --check lib/provider-subscriptions.cjs
+          node --check lib/provider-billing-admin.cjs
+          node --check subscription.js
+          node --check barion-pixel.js
+          node --check admin/subscriptions.js
+          node --test scripts/test-provider-subscriptions.cjs scripts/test-subscription-views.cjs scripts/test-billing-admin.cjs
+          node --test scripts/test-provider-subscriptions-db.cjs scripts/test-billing-admin-db.cjs
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
       - name: Verify provider accounts, profiles and recoverable trash
         run: |
           node --check lib/provider-accounts.cjs

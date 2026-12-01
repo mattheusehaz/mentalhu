@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { selectRelatedProviders } = require('../lib/related-providers.cjs');
 const { resolveCity, distanceKm } = require('../lib/hungary-locations.cjs');
+const { createRecommendationEntitlements } = require('./test-billing-fixture.cjs');
 
 const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
 const article = { category: 'ADHD', title: 'Felnőtt ADHD' };
@@ -25,19 +26,22 @@ test('geographic article recommendations use real publication, topic and localit
         (3,'pszichoterapeutak','Inaktív pszichoterapeuták',false,'healthcare',30),
         (4,'pszichoterapeutak','Alternatív besorolás',true,'alternative',40),
         (5,'szemeszek','Szemészek',true,'healthcare',50);`);
+    const billing = await createRecommendationEntitlements(client);
 
     async function reset() {
       await client.query('TRUNCATE directory_listing_categories,directory_listings');
+      await billing.clear();
     }
     async function listing(id, {
       city = 'Budapest', online = false, category = 1, specialty = 'Felnőtt ADHD',
-      status = 'published', kind = 'provider', publication = 'past'
+      status = 'published', kind = 'provider', publication = 'past', entitled = true
     } = {}) {
       const publishedAt = publication === null ? null : publication === 'future' ? '2099-01-01T00:00:00Z' : '2020-01-01T00:00:00Z';
       await client.query(`INSERT INTO directory_listings
         VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,$9)`,
       [id, 'provider-' + id, 'Szolgáltató ' + id, kind, status, city, online, specialty, publishedAt]);
       await client.query('INSERT INTO directory_listing_categories VALUES($1,$2)', [id, category]);
+      if (entitled) await billing.grant(id);
     }
     const ids = rows => rows.map(row => Number(row.id));
     const budapest = resolveCity('Budapest');
@@ -154,6 +158,7 @@ test('geographic article recommendations use real publication, topic and localit
       await listing(9, { city: 'Debrecen', online: true });
       await listing(10, { specialty: 'Gyermek és felnőtt ADHD' });
       await listing(11, { specialty: 'Felnőtt pszichológiai tanácsadás', category: 2, kind: 'organization', publication: null });
+      await listing(12, { entitled: false });
       const rows = await selectRelatedProviders(client, article, 4, budapest);
       assert.deepEqual(ids(rows), [10, 11, 9]);
       assert.deepEqual(rows.map(row => row.match_type), ['local', 'local', 'online']);
@@ -166,6 +171,7 @@ test('geographic article recommendations use real publication, topic and localit
         SELECT n,'remote-'||n,'Távoli szakértő '||n,'provider','published','Debrecen',false,'','Felnőtt ADHD',now()-interval '1 day'
         FROM generate_series(1,600) AS n;
         INSERT INTO directory_listing_categories SELECT id,1 FROM directory_listings;`);
+      await billing.grant(Array.from({length:600}, (_, index) => index + 1));
       await listing(1000, { city: 'Budapest', category: 2, specialty: 'Felnőtt pszichológiai tanácsadás' });
       const rows = await selectRelatedProviders(client, article, 4, budapest);
       assert.deepEqual(ids(rows), [1000], 'One local result is preferable to filling four cards with far-away in-person providers');

@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
 const {spawn}=require('node:child_process');const {once}=require('node:events');const {Pool}=require('pg');
 const {buildDatabaseConfig}=require('../lib/database-config.cjs');
+const {grantPublishedCatalogFixtures}=require('./test-billing-fixture.cjs');
 const {chromium}=require(process.env.BROWSER_TOOLS||'playwright');
 const u=new URL(process.env.DATABASE_URL||'http://invalid');assert(['127.0.0.1','localhost'].includes(u.hostname)&&/test/.test(u.pathname));
 const db=new Pool(buildDatabaseConfig()),base='http://127.0.0.1:18083',secret=crypto.randomBytes(48).toString('hex'),password=crypto.randomBytes(24).toString('hex');
@@ -10,9 +11,10 @@ let child,browser,sample,output='';const wait=ms=>new Promise(r=>setTimeout(r,ms
   sample=(await db.query("SELECT id,slug,email FROM directory_listings WHERE status='published' ORDER BY id LIMIT 1")).rows[0];
   await db.query('DELETE FROM directory_contact_inquiries');await db.query('DELETE FROM directory_contact_settings');
   await db.query('UPDATE directory_listings SET email=$1 WHERE id=$2',['provider@example.test',sample.id]);
-  child=spawn(process.execPath,['server.js'],{cwd:path.resolve(__dirname,'..'),env:{...process.env,PORT:'18083',NODE_ENV:'test',CMS_JWT_SECRET:secret,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:password,SMTP_HOST:'',RESEND_API_KEY:'',BREVO_API_KEY:''},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['server.js'],{cwd:path.resolve(__dirname,'..'),env:{...process.env,PORT:'18083',NODE_ENV:'test',CMS_JWT_SECRET:secret,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:password,SMTP_HOST:'',RESEND_API_KEY:'',BREVO_API_KEY:'',BARION_PAYMENTS_ENABLED:'0',BARION_RECURRING_ENABLED:'0',BARION_POS_KEY:'',BARION_PIXEL_ID:''},stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>output+=x);
   let ready=false;for(let i=0;i<80;i++){assert.equal(child.exitCode,null,output);try{if((await fetch(base+'/health/ready')).ok){ready=true;break;}}catch{}await wait(200);}assert(ready,output);
+  await grantPublishedCatalogFixtures(db);
   browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1440,height:1000}});const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+'/',{waitUntil:'networkidle'});assert.equal(await page.locator('[data-count]').count(),39);
   assert.equal(await page.locator('[data-count][hidden]').count(),0);

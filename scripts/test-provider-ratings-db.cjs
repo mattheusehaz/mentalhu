@@ -11,6 +11,7 @@ const cookieParser=require('cookie-parser');
 const {Pool}=require('pg');
 const {createProviderAccountService,hash}=require('../lib/provider-accounts.cjs');
 const {createProviderRatingService}=require('../lib/provider-ratings.cjs');
+const {grantLegacyListings}=require('./test-billing-fixture.cjs');
 
 const connectionString=process.env.TEST_DATABASE_URL;
 assert(connectionString,'TEST_DATABASE_URL must identify a disposable local test database');
@@ -43,8 +44,10 @@ async function seedAccount(label,{verified=true,disabled=false,provider=false}={
   await db.query("INSERT INTO provider_account_sessions(session_hash,account_id,expires_at) VALUES($1,$2,now()+interval '1 day')",[hash(token),row.id]);
   const browser=client({mental_provider:token});await browser.bootstrap();return {...row,token,client:browser};
 }
-async function listing(slug,status='published'){
-  return(await db.query('INSERT INTO directory_listings(slug,name,email,status) VALUES($1,$2,$3,$4) RETURNING id,slug,name',[slug,'Szolgáltató '+slug,'public-contact@example.test',status])).rows[0];
+async function listing(slug,status='published',{entitled=true}={}){
+  const row=(await db.query('INSERT INTO directory_listings(slug,name,email,status) VALUES($1,$2,$3,$4) RETURNING id,slug,name',[slug,'Szolgáltató '+slug,'public-contact@example.test',status])).rows[0];
+  if(entitled)await grantLegacyListings(db,row.id);
+  return row;
 }
 async function rating(accountId,listingId){return(await db.query('SELECT * FROM provider_ratings WHERE account_id=$1 AND listing_id=$2',[accountId,listingId])).rows[0];}
 function privateResponse(response){
@@ -60,7 +63,7 @@ function noRatingData(body){for(const field of ['average','count','distribution'
 
 async function main(){
   await control.query('CREATE SCHEMA '+schema);created=true;
-  for(const filename of ['001_init.sql','002_directory.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','021_reader_accounts.sql','022_provider_ratings.sql'])await db.query(fs.readFileSync(path.join(__dirname,'../migrations',filename),'utf8'));
+  for(const filename of ['001_init.sql','002_directory.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','021_reader_accounts.sql','022_provider_ratings.sql','024_provider_subscriptions.sql'])await db.query(fs.readFileSync(path.join(__dirname,'../migrations',filename),'utf8'));
   const app=express();app.use(express.json());app.use(cookieParser());
   accounts=createProviderAccountService({pool:db,dbState,secret:'isolated-rating-account-secret',baseUrl:'http://127.0.0.1',mailer,env:{NODE_ENV:'test'}});
   accounts.register(app);
@@ -68,6 +71,7 @@ async function main(){
   server=await new Promise(resolve=>{const listener=app.listen(0,'127.0.0.1',()=>resolve(listener));});base='http://127.0.0.1:'+server.address().port;
 
   const target=await listing('rating-provider'),another=await listing('second-provider'),draft=await listing('draft-provider','draft'),owned=await listing('owned-provider'),withdrawn=await listing('withdrawn-provider');
+  const unpaid=await listing('unpaid-provider','published',{entitled:false});
   const a=await seedAccount('reader-a'),b=await seedAccount('reader-b'),owner=await seedAccount('provider-owner',{provider:true}),validation=await seedAccount('validation-reader'),viewer=await seedAccount('viewer');
   const unverified=await seedAccount('unverified',{verified:false}),disabled=await seedAccount('disabled',{disabled:true});
   const users=[a,b,owner,validation,viewer,unverified,disabled];
@@ -90,7 +94,7 @@ async function main(){
     const result=await validation.client.call('/api/ratings/'+target.slug,{method:'PUT',data});assert.equal(result.status,400);assert.equal(result.body.code,'INVALID_RATING');
   }
   assert.equal((await db.query('SELECT count(*)::int AS n FROM provider_ratings')).rows[0].n,0,'Invalid score, identity and CSRF requests have no effects');
-  for(const slug of [draft.slug,'does-not-exist']){
+  for(const slug of [draft.slug,unpaid.slug,'does-not-exist']){
     assert.equal((await validation.client.get(slug)).status,404);assert.equal((await validation.client.put(slug,5)).status,404);assert.equal((await validation.client.remove(slug)).status,404);
   }
 

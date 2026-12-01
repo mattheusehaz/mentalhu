@@ -45,9 +45,8 @@ function unavailable(req, res) {
   return res.type('html').send(directoryShell('A katalógus átmenetileg nem elérhető', '<main id="tartalom" class="shell catalog-main"><section class="catalog-status"><p class="eyebrow">MENTÁL.HU KATALÓGUS</p><h1>A katalógus átmenetileg nem elérhető</h1><p>Az adatbázis-kapcsolat jelenleg nem működik. Kérjük, próbáld újra később.</p><a class="button button-green" href="/">Vissza a főoldalra</a></section></main>'));
 }
 app.set('trust proxy', 1);
-app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
+const {PIXEL_PAGES,PIXEL_ORIGIN,pixelEnabled}=require('./lib/barion-pixel.cjs');
+const securityDirectives={
       defaultSrc: ["'self'"],
       imgSrc: ["'self'", 'data:', 'blob:'],
       styleSrc: ["'self'", "'unsafe-inline'"],
@@ -57,9 +56,15 @@ app.use(helmet({
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
       frameAncestors: ["'none'"]
-    }
-  }
-}));
+};
+const standardSecurity=helmet({contentSecurityPolicy:{directives:securityDirectives}});
+const paymentSecurity=helmet({referrerPolicy:{policy:'no-referrer'},contentSecurityPolicy:{directives:{...securityDirectives,
+  scriptSrc:[...securityDirectives.scriptSrc,PIXEL_ORIGIN],
+  connectSrc:[...securityDirectives.connectSrc,PIXEL_ORIGIN],
+  imgSrc:[...securityDirectives.imgSrc,PIXEL_ORIGIN],
+  frameSrc:[PIXEL_ORIGIN]
+}}});
+app.use((req,res,next)=>(PIXEL_PAGES.has(req.path)&&pixelEnabled()?paymentSecurity:standardSecurity)(req,res,next));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(cookieParser());
@@ -183,7 +188,7 @@ async function migrate() {
   const parts = [0,1,2,3].map(i => fs.readFileSync(path.join(ROOT, 'migrations', '004_directory_expansion.sql.gz.b64.part' + i), 'utf8').trim());
   steps.push({ name: '004_directory_expansion', sql: zlib.gunzipSync(Buffer.from(parts.join(''), 'base64'), { maxOutputLength: 5 * 1024 * 1024 }).toString('utf8') });
   steps.push({ name: '005_restore_import_category_links.sql', sql: fs.readFileSync(path.join(ROOT, 'migrations', '005_restore_import_category_links.sql'), 'utf8') });
-  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
+  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
   const client = await pool.connect();
   let locked = false;
   try {
@@ -220,7 +225,7 @@ app.get(['/health/db', '/health/ready'], async (_req, res) => {
   try {
     await pool.query('SELECT 1');
     if (!dbState.ready) return res.status(503).json({ ok: false, database: true, migrations: false, phase: dbState.phase, code: dbState.error });
-    const { rows } = await pool.query("SELECT (SELECT count(*)::int FROM directory_categories WHERE active=true) AS categories, (SELECT count(*)::int FROM directory_listings WHERE status='published') AS listings");
+    const { rows } = await pool.query("SELECT (SELECT count(*)::int FROM directory_categories WHERE active=true) AS categories, (SELECT count(*)::int FROM directory_listings WHERE status='published' AND mental_listing_entitled(id)) AS listings");
     res.status(200).json({ ok: true, database: true, migrations: true, ...rows[0] });
   } catch (err) {
     res.status(503).json({ ok: false, database: false, migrations: dbState.ready, phase: dbState.phase, code: safeDbCode(err) });
@@ -270,6 +275,14 @@ const providerAccounts = require('./lib/provider-accounts.cjs').createProviderAc
 });
 providerAccounts.register(app);
 providerAccounts.start();
+const providerSubscriptions=require('./lib/provider-subscriptions.cjs').createProviderSubscriptionService({
+  pool,dbState,auth,accounts:providerAccounts,mailer:providerMailer,audit,
+  secret:crypto.createHmac('sha256',JWT_SECRET).update('mental-provider-subscriptions-v1').digest('hex'),
+  baseUrl:process.env.MENTAL_PUBLIC_URL||'https://mental.hu',env:process.env
+});
+providerSubscriptions.register(app);
+providerSubscriptions.start();
+require('./lib/provider-billing-admin.cjs').createProviderBillingAdmin({pool,dbState,auth,accounts:providerAccounts,audit}).register(app);
 const submissionNotifications=require('./lib/submission-notifications.cjs').createSubmissionNotificationService({
   pool,dbState,auth,audit,accounts:providerAccounts,mailer:providerMailer,baseUrl:process.env.MENTAL_PUBLIC_URL||'https://mental.hu'
 });
@@ -281,20 +294,34 @@ const newsletterService=require('./lib/newsletter.cjs').createNewsletterService(
 newsletterService.register(app);
 newsletterService.start();
 require('./lib/directory-submissions.cjs').createSubmissionService({pool,dbState,auth,audit,accounts:providerAccounts}).register(app);
-require('./lib/provider-profiles.cjs').createProviderProfileService({pool,dbState,auth,audit,accounts:providerAccounts}).register(app);
+require('./lib/provider-profiles.cjs').createProviderProfileService({pool,dbState,auth,audit,accounts:providerAccounts,subscriptions:providerSubscriptions}).register(app);
 require('./lib/provider-ratings.cjs').createProviderRatingService({pool,dbState,accounts:providerAccounts,audit}).register(app);
 const providerCrm=require('./lib/provider-crm.cjs').createProviderCrmService({
   pool,dbState,accounts:providerAccounts,seal:contactService.seal,unseal:contactService.unseal,audit
 });
 providerCrm.register(app);
 providerCrm.start();
+const subscriptionViews=require('./lib/subscription-views.cjs');
+app.get('/fiokom/elofizetes',(_req,res)=>{
+  res.set({'Cache-Control':'private, no-store','Pragma':'no-cache','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'});
+  res.type('html').send(subscriptionViews.renderSubscriptionPage());
+});
+for(const [route,render] of Object.entries({
+  '/szolgaltatoi-elofizetes':'renderProviderPricingPage',
+  '/aszf':'renderSubscriptionTerms',
+  '/fizetesi-tajekoztato':'renderPaymentInformation',
+  '/fizetesi-adatkezeles':'renderPaymentPrivacy'
+}))app.get(route,(_req,res)=>{
+  res.set({'Cache-Control':'no-cache','Referrer-Policy':'no-referrer'});
+  res.type('html').send(subscriptionViews[render]());
+});
 app.get('/fiokom/ugyfelek',(_req,res)=>{
   res.set({'Cache-Control':'private, no-store','Pragma':'no-cache','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'same-origin'});
   res.type('html').send(require('./lib/provider-crm-views.cjs').renderProviderCrmPage());
 });
 for(const [route,mode] of Object.entries({'/belepes':'login','/regisztracio':'register','/elfelejtett-jelszo':'forgot','/jelszo-visszaallitas':'reset','/fiokom':'account','/szolgaltatoi-adatkezeles':'privacy'})) {
   app.get(route,(_req,res)=>{
-    res.set({'Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'same-origin'});
+    res.set({'Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'});
     res.type('html').send(require('./lib/provider-views.cjs').renderProviderPage(mode));
   });
 }
@@ -485,7 +512,7 @@ app.get('/api/public/categories', async (_req, res) => {
   try {
     const { rows } = await pool.query(`
       SELECT c.id,c.slug,c.name,c.group_name,c.description,c.icon,c.verification_level,
-             COUNT(lc.listing_id) FILTER (WHERE l.status='published')::int AS listing_count
+             COUNT(lc.listing_id) FILTER (WHERE l.status='published' AND mental_listing_entitled(l.id))::int AS listing_count
       FROM directory_categories c
       LEFT JOIN directory_listing_categories lc ON lc.category_id=c.id
       LEFT JOIN directory_listings l ON l.id=lc.listing_id
@@ -501,6 +528,7 @@ app.get('/api/public/categories', async (_req, res) => {
 });
 
 app.get('/api/public/listings/:slug', async (req, res) => {
+  res.set('Cache-Control','no-store');
   const { rows } = await pool.query(`
     SELECT l.*,
       COALESCE(json_agg(DISTINCT jsonb_build_object('slug',c.slug,'name',c.name,'group_name',c.group_name,'description',c.description,'verification_level',c.verification_level))
@@ -508,12 +536,12 @@ app.get('/api/public/listings/:slug', async (req, res) => {
     FROM directory_listings l
     LEFT JOIN directory_listing_categories lc ON lc.listing_id=l.id
     LEFT JOIN directory_categories c ON c.id=lc.category_id
-    WHERE l.slug=$1 AND l.status='published'
+    WHERE l.slug=$1 AND l.status='published' AND mental_listing_entitled(l.id)
     GROUP BY l.id
   `, [req.params.slug]);
   if (!rows[0]) return res.status(404).json({error:'Nem található.'});
   const x=rows[0];
-  const {admin_notes,email_source_url,contact_disabled,...publicListing}=x;
+  const {admin_notes,email_source_url,contact_disabled,free_until,subscription_free_until,...publicListing}=x;
   res.json({...publicListing,profile_image_url:x.profile_image_id?'/media/'+x.profile_image_id:null,logo_image_url:x.logo_image_id?'/media/'+x.logo_image_id:null});
 });
 
@@ -549,6 +577,7 @@ app.get('/api/admin/directory/listings/:id', auth, async (req,res)=>{
 app.post('/api/admin/directory/listings', auth, async (req,res)=>{
   const name=String(req.body.name||'').trim(); if(!name)return res.status(400).json({error:'A név kötelező.'});
   const slug=articleSlug(req.body.slug,name), status=['draft','pending','published','rejected'].includes(req.body.status)?req.body.status:'draft';
+  if(status==='published'&&['provider','organization'].includes(req.body.kind||'provider'))return res.status(402).json({code:'SUBSCRIPTION_REQUIRED',error:'Az új szolgáltató megjelenéséhez előfizetés szükséges. Mentsd piszkozatként, majd a szolgáltató saját fiókjából indítsd el az előfizetést.'});
   const client=await pool.connect();
   try{
     await client.query('BEGIN');
@@ -568,6 +597,10 @@ app.put('/api/admin/directory/listings/:id', auth, async (req,res)=>{
   try{await client.query('BEGIN');
     const {rows}=await client.query(`UPDATE directory_listings SET slug=$1,name=$2,kind=$3,short_description=$4,description=$5,city=$6,county=$7,address=$8,online_available=$9,website_url=$10,booking_url=$11,email=$12,phone=$13,price_info=$14,qualifications=$15,specialties=$16,languages=$17,profile_image_id=$18,logo_image_id=$19,verified=$20,featured=$21,status=$22,event_start=$23,event_end=$24,source_url=$25,admin_notes=$26,published_at=$27,updated_at=now() WHERE id=$28 RETURNING *`,
       [slug,name,req.body.kind||'provider',req.body.short_description||'',req.body.description||'',req.body.city||'',req.body.county||'',req.body.address||'',!!req.body.online_available,req.body.website_url||'',req.body.booking_url||'',req.body.email||'',req.body.phone||'',req.body.price_info||'',req.body.qualifications||'',req.body.specialties||'',req.body.languages||'Magyar',req.body.profile_image_id||null,req.body.logo_image_id||null,!!req.body.verified,!!req.body.featured,status,req.body.event_start||null,req.body.event_end||null,req.body.source_url||'',req.body.admin_notes||'',publishedAt,req.params.id]);
+    if(status==='published'&&!(await client.query('SELECT mental_listing_entitled($1::bigint) AS allowed',[req.params.id])).rows[0].allowed){
+      await client.query('ROLLBACK');
+      return res.status(402).json({code:'SUBSCRIPTION_REQUIRED',error:'A megjelenéshez aktív előfizetés vagy a meglévő adatlaphoz rögzített díjmentesség szükséges. A szerkesztett adatokat piszkozatként mentheted.'});
+    }
     await client.query('DELETE FROM directory_listing_categories WHERE listing_id=$1',[req.params.id]);
     for(const cat of (req.body.category_slugs||[])){await client.query(`INSERT INTO directory_listing_categories(listing_id,category_id) SELECT $1,id FROM directory_categories WHERE slug=$2 ON CONFLICT DO NOTHING`,[req.params.id,cat]);}
     await client.query('COMMIT');audit('update','directory_listing',req.params.id,req.user.email,{name,status});res.json(rows[0]);
@@ -589,7 +622,8 @@ function listingCards(rows) {
 }
 
 app.get('/szolgaltato/:slug', async(req,res,next)=>{
-  const {rows}=await pool.query(`SELECT l.*,COALESCE(json_agg(DISTINCT jsonb_build_object('slug',c.slug,'name',c.name,'verification_level',c.verification_level,'group_name',c.group_name)) FILTER(WHERE c.id IS NOT NULL),'[]') AS categories FROM directory_listings l LEFT JOIN directory_listing_categories lc ON lc.listing_id=l.id LEFT JOIN directory_categories c ON c.id=lc.category_id WHERE l.slug=$1 AND l.status='published' GROUP BY l.id`,[req.params.slug]); const x=rows[0]; if(!x)return next();
+  res.set('Cache-Control','no-store');
+  const {rows}=await pool.query(`SELECT l.*,COALESCE(json_agg(DISTINCT jsonb_build_object('slug',c.slug,'name',c.name,'verification_level',c.verification_level,'group_name',c.group_name)) FILTER(WHERE c.id IS NOT NULL),'[]') AS categories FROM directory_listings l LEFT JOIN directory_listing_categories lc ON lc.listing_id=l.id LEFT JOIN directory_categories c ON c.id=lc.category_id WHERE l.slug=$1 AND l.status='published' AND mental_listing_entitled(l.id) GROUP BY l.id`,[req.params.slug]); const x=rows[0]; if(!x)return next();
   const body = require('./lib/directory-views.cjs').renderProfile(x, {
     contactMarkup: contactService.markup(x),
     ratingsMarkup: require('./lib/rating-views.cjs').renderRatingPanel({slug:x.slug})

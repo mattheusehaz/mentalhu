@@ -12,6 +12,7 @@ const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const {Pool} = require('pg');
 const {createContactService} = require('../lib/contact-inquiries.cjs');
+const {grantLegacyListings} = require('./test-billing-fixture.cjs');
 const {chromium} = require(process.env.BROWSER_TOOLS || 'playwright');
 
 assert(process.env.TEST_DATABASE_URL, 'TEST_DATABASE_URL must identify a disposable local test database');
@@ -172,13 +173,15 @@ async function main() {
   const env={...process.env,DATABASE_URL:database.toString(),PGSSLMODE:'disable',PGSSLROOTCERT:'',DATABASE_CA_CERT:'',
     PGOPTIONS:'-c search_path='+schema,PORT:new URL(base).port,NODE_ENV:'test',MENTAL_PUBLIC_URL:base,
     CMS_JWT_SECRET:secret,CONTACT_DATA_KEY:dataKey,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:adminPassword,
-    CMS_ADMIN_PASSWORD_HASH:'',SMTP_HOST:'',SMTP_USER:'',SMTP_PASSWORD:'',SMTP_FROM:'',SMTP_URL:'',RESEND_API_KEY:'',BREVO_API_KEY:'',CONTACT_FROM_EMAIL:'',MAIL_FROM:''};
+    CMS_ADMIN_PASSWORD_HASH:'',SMTP_HOST:'',SMTP_USER:'',SMTP_PASSWORD:'',SMTP_FROM:'',SMTP_URL:'',RESEND_API_KEY:'',BREVO_API_KEY:'',CONTACT_FROM_EMAIL:'',MAIL_FROM:'',
+    BARION_PAYMENTS_ENABLED:'0',BARION_RECURRING_ENABLED:'0',BARION_POS_KEY:'',BARION_PIXEL_ID:''};
   child=spawn(process.execPath,['server.js'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
   const collect=value=>{output=(output+value).slice(-160000);};child.stdout.on('data',collect);child.stderr.on('data',collect);child.on('error',error=>collect(error.message));
   await until(async()=>{assert.equal(child.exitCode,null,'The local test server exited');try{return(await fetch(base+'/health/ready',{signal:AbortSignal.timeout(2000)})).ok;}catch{return false;}},'real server migrations',60000);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM directory_contact_settings')).rows[0].n,0);
   const fixture=(await db.query(`INSERT INTO directory_listings(slug,name,kind,description,short_description,city,status,published_at)
     VALUES($1,$2,'provider',$3,$4,'Budapest','published',now()) RETURNING id,slug`,['reader-rating-'+suffix,'Olvasói értékelés teszt szolgáltató '+suffix,description,shortDescription])).rows[0];
+  await grantLegacyListings(db,fixture.id);
   const providerPath='/szolgaltato/'+fixture.slug,returnPath=providerPath+'#ertekelesek';
   fs.mkdirSync(artifacts,{recursive:true});browser=await chromium.launch({headless:true});
   const reader=await newContext(),page=await reader.newPage();
@@ -314,6 +317,7 @@ async function main() {
   // A published owned fixture isolates the self-rating rule; moderation itself is
   // exercised by test-provider-browser.cjs rather than bypassed in the real app.
   await db.query("UPDATE directory_listings SET status='published',published_at=now() WHERE id=$1",[owned.id]);
+  await grantLegacyListings(db,owned.id);
   await resetPage.goto(base+'/szolgaltato/'+owned.slug,{waitUntil:'networkidle'});await resetPage.locator('.service-rating-own').waitFor({state:'visible'});
   assert.equal(await resetPage.locator('[data-rating-form]').count(),0);
   const own=await getJson(resetContext,'/api/ratings/'+owned.slug);assert.equal(own.can_rate,false);

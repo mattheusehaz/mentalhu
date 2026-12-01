@@ -23,6 +23,7 @@ A `folio-20261123` arculat közös elemei a `lib/site-shell.cjs`, `mental.css` �
 - Cikkarchívum és cikkolvasó: `lib/article-views.cjs`, `editorial.css`.
 - Cikkek melletti, település és téma szerinti szakemberajánló: `lib/related-providers.cjs`, `lib/reader-location.cjs`, `related-providers.js/css`; működés és frissítés: [docs/GEO_RECOMMENDATIONS.md](docs/GEO_RECOMMENDATIONS.md).
 - Katalógus, keresési találatok és profilok: `lib/public-catalog.cjs`, `lib/directory-views.cjs`, `catalog-design.css`.
+- Szolgáltatói havidíjas előfizetés és Barion: [docs/BARION.md](docs/BARION.md), fizetési beállítások, megújulás, díjmentesség és számlázás.
 - Kapcsolatfelvétel: `lib/contact-inquiries.cjs`, `contact.css`.
 - Adminfelület: `admin/`, a közös arculati kiegészítés `admin/brand.css`.
 

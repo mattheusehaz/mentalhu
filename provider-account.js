@@ -7,7 +7,7 @@
  const byId=id=>document.getElementById(id);
  const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
  const fields=['name','kind','short_description','description','city','county','address','website_url','booking_url','email','phone','qualifications','specialties','languages','price_info'];
- let csrf='',session=null,profile=null,booting=false,profileBusy=false;
+ let csrf='',session=null,profile=null,booting=false,profileBusy=false,billingGeneration=0;
  const safeNext=value=>window.MentalAccount?.safeNext(value)||'/fiokom';
  let next=safeNext(new URLSearchParams(window.location.search).get('next'));
  let showProfessional=new URLSearchParams(window.location.search).get('szolgaltato')==='1';
@@ -100,7 +100,7 @@
    byId('providerActivationEmail').value=info.email||'';
    byId('providerActivationName').value=info.display_name||'';
    byId('providerActivationForm').hidden=false;
-   const notice=byId('providerInvitationNotice');notice.hidden=info.kind!=='invite';notice.textContent='A jelentkezésedet jóváhagytuk. A fiók aktiválása után kiválaszthatod a kategóriáidat és közzéteheted a kitöltött adatlapot.';
+   const notice=byId('providerInvitationNotice');notice.hidden=info.kind!=='invite';notice.textContent='A jelentkezésedet jóváhagytuk. A fiók aktiválása után kitöltheted az adatlapodat. A nyilvános megjelenéshez érvényes előfizetés vagy díjmentesség szükséges.';
    busy(byId('providerActivationForm'),false);
   }
  }
@@ -151,17 +151,35 @@
   byId('providerAccountBody').hidden=false;byId('providerAccountLoading').hidden=true;
   byId('providerStart').hidden=hasProfile;byId('providerEditorLink').hidden=!hasProfile;
   byId('providerCrmCard').hidden=!hasProfile;byId('providerCrmLink').hidden=!hasProfile;
+  byId('providerSubscriptionCard').hidden=!hasProfile;byId('providerSubscriptionCardLink').hidden=!hasProfile;
   byId('readerProviderTitle').textContent=hasProfile?'Szolgáltatói adatlapod':'Szolgáltatóként is csatlakoznál?';
-  byId('providerUpgradeIntro').textContent=hasProfile?'Szerkeszd a szakmai bemutatkozásodat és az elérhetőségeidet, vagy kezeld a megkereséseidet.':'Hozd létre a szakmai adatlapodat ebben a fiókban, töltsd ki a bemutatkozásodat, és küldd be ellenőrzésre. A nyilvános megjelenéshez jóváhagyás szükséges.';
+  byId('providerUpgradeIntro').textContent=hasProfile?'Szerkeszd a szakmai bemutatkozásodat és az elérhetőségeidet, vagy kezeld a megkereséseidet.':'Hozd létre a szakmai adatlapodat ebben a fiókban, töltsd ki a bemutatkozásodat, és küldd be ellenőrzésre. A nyilvános megjelenéshez jóváhagyás és az új adatlapoknál havi 5 000 Ft + áfa előfizetés szükséges.';
   byId('readerDashboard').hidden=hasProfile&&showProfessional;
   byId('providerProfileWorkspace').hidden=!(hasProfile&&showProfessional);
   if(hasProfile){
    renderProfile(result);
+   void loadSubscriptionStatus(result);
    byId('providerUpgradeState').hidden=false;
    byId('providerUpgradeState').textContent='Adatlapod állapota: '+byId('providerProfileStatus').textContent.toLocaleLowerCase('hu')+'.';
   }else byId('providerUpgradeState').hidden=true;
   if(showProfessional&&!hasProfile)byId('providerStart').focus({preventScroll:true});
   if(hasProfile&&showProfessional){byId('providerHeading').textContent='Szolgáltatói adatlapom';byId('providerIntro').textContent='Szerkeszd a szakmai bemutatkozásodat, majd küldd be ellenőrzésre a nyilvános megjelenéshez.';}
+ }
+ async function loadSubscriptionStatus(accountResult) {
+  const generation=++billingGeneration;
+  try {
+   const result=await api('/api/provider/subscription');
+   if(generation!==billingGeneration||profile?.user?.id!==accountResult.user.id)return;
+   const entitlement=result.entitlement||{},subscription=result.subscription||{};
+   const until=entitlement.paid_until||subscription.paid_until||subscription.period_end;
+   const date=value=>value&&Number.isFinite(new Date(value).getTime())?new Intl.DateTimeFormat('hu-HU',{timeZone:'Europe/Budapest',year:'numeric',month:'long',day:'numeric'}).format(new Date(value)):'';
+   const free=entitlement.active&&entitlement.free_until&&new Date(entitlement.free_until)>new Date();
+   byId('providerSubscriptionSummary').textContent=free?'Az adatlapod 2028. december 31-ig díjmentes. Bankkártyát nem kell megadnod.':entitlement.active?(subscription.auto_renew?'Aktív előfizetés, bruttó 6 350 Ft / hó. Következő terhelés: '+date(subscription.next_payment_at)+'.':'A megjelenésed '+date(until)+' időpontig kifizetett. Automatikus megújulás nincs.'):(result.message||'Az új szolgáltatói megjelenés díja havi 5 000 Ft + áfa, bruttó 6 350 Ft. Elfogadott adatlapodhoz itt indíthatsz előfizetést.');
+   if(accountResult.user.approved&&accountResult.listing?.id&&!entitlement.active){
+    byId('providerApprovalStatus').textContent='A jelentkezésedet elfogadtuk. A nyilvános megjelenéshez előfizetés szükséges; az Előfizetésem kezelése oldalon tudod elindítani.';
+    if(accountResult.listing.status==='published'){byId('providerProfileStatus').textContent='Megjelenés szünetel';byId('providerPublicLink').hidden=true;}
+   }
+  }catch{if(generation===billingGeneration)byId('providerSubscriptionSummary').textContent='A megjelenési jogosultságot és a fizetési előzményeket az Előfizetésem kezelése oldalon ellenőrizheted.';}
  }
  function profilePayload(action) {
   const form=byId('providerProfileForm'),data={action};

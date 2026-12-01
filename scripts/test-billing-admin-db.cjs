@@ -1,0 +1,80 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const crypto=require('node:crypto');
+const fs=require('node:fs');
+const path=require('node:path');
+const express=require('express');
+const cookieParser=require('cookie-parser');
+const {Pool}=require('pg');
+const {createProviderAccountService}=require('../lib/provider-accounts.cjs');
+const {createProviderBillingAdmin}=require('../lib/provider-billing-admin.cjs');
+const connectionString=process.env.TEST_DATABASE_URL;
+
+test('PostgreSQL: explicit admin ownership, CSRF, invoice transitions and retained credit documents',{skip:!connectionString},async()=>{
+  const url=new URL(connectionString);assert(['127.0.0.1','localhost'].includes(url.hostname)&&/test/.test(url.pathname));
+  const schema='billing_admin_test_'+crypto.randomBytes(8).toString('hex');
+  const admin=new Pool({connectionString,ssl:false}),db=new Pool({connectionString,ssl:false,options:'-c search_path='+schema});
+  let server;
+  try{
+    await admin.query('CREATE SCHEMA '+schema);
+    for(const name of ['001_init.sql','002_directory.sql','016_provider_accounts.sql','018_provider_listing_owners.sql','021_reader_accounts.sql','024_provider_subscriptions.sql'])await db.query(fs.readFileSync(path.join(__dirname,'../migrations',name),'utf8'));
+    const account=(await db.query("INSERT INTO provider_accounts(email,display_name,email_verified_at) VALUES('owner@example.test','Owner',now()) RETURNING id")).rows[0];
+    const other=(await db.query("INSERT INTO provider_accounts(email,display_name,email_verified_at) VALUES('other@example.test','Other',now()) RETURNING id")).rows[0];
+    const listing=(await db.query("INSERT INTO directory_listings(slug,name,status) VALUES('legacy-fixture','Existing fixture','published') RETURNING id")).rows[0];
+    await db.query("INSERT INTO provider_listing_entitlements(listing_id,free_until,reason) VALUES($1,'2028-12-31T23:00Z','legacy_published')",[listing.id]);
+    const app=express();app.use(express.json(),cookieParser());
+    const accounts=createProviderAccountService({pool:db,dbState:{ready:true},secret:'billing-admin-local-test-secret',baseUrl:'http://127.0.0.1',env:{NODE_ENV:'test'},mailer:{ready:async()=>false,send:async()=>{throw Error('No mail in tests');},seal:JSON.stringify,unseal:JSON.parse}});
+    accounts.register(app);
+    const auth=(req,res,next)=>{if(req.get('X-Test-Admin')!=='fixture')return res.status(401).end();req.user={email:'admin@example.test'};next();};
+    createProviderBillingAdmin({pool:db,dbState:{ready:true},auth,accounts}).register(app);
+    server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const origin='http://127.0.0.1:'+server.address().port;
+    const session=await fetch(origin+'/api/account/session');const data=await session.json();const cookies=session.headers.getSetCookie().map(s=>s.split(';')[0]).join('; ');
+    const post=async(route,body,{adminAccess=true,csrf=true}={})=>{
+      const r=await fetch(origin+route,{method:'POST',headers:{'Content-Type':'application/json',Origin:origin,Cookie:cookies,...(adminAccess?{'X-Test-Admin':'fixture'}:{}),...(csrf?{'X-Account-CSRF':data.csrf_token}:{})},body:JSON.stringify(body)});
+      return {status:r.status,body:r.headers.get('content-type')?.includes('json')?await r.json():null};
+    };
+    const route='/api/admin/provider-subscriptions/link-listing',payload={listing_id:listing.id,account_email:'owner@example.test'};
+    assert.equal((await post(route,payload,{adminAccess:false})).status,401);
+    assert.equal((await post(route,payload,{csrf:false})).status,403);
+    assert.equal((await post(route,payload)).status,200);
+    assert.equal((await post(route,payload)).status,200,'Same ownership grant is idempotent');
+    assert.equal((await post(route,{...payload,account_email:'other@example.test'})).status,409);
+    const another=(await db.query("INSERT INTO directory_listings(slug,name) VALUES('another-fixture','Another') RETURNING id")).rows[0];
+    assert.equal((await post(route,{...payload,listing_id:another.id})).status,409);
+    assert.equal((await db.query('SELECT mental_listing_entitled($1::bigint) AS value',[listing.id])).rows[0].value,true);
+    assert.equal((await db.query('SELECT mental_listing_entitled($1::bigint) AS value',[another.id])).rows[0].value,false,'Linking never grants a free period to another listing');
+    const owner=(await db.query('SELECT approved_at,provider_profile_started_at FROM provider_accounts WHERE id=$1',[account.id])).rows[0];assert(owner.approved_at&&owner.provider_profile_started_at);
+
+    const subId=crypto.randomUUID(),paymentId=crypto.randomUUID(),invoiceId=crypto.randomUUID();
+    await db.query("INSERT INTO provider_subscriptions(id,account_id,listing_id,environment) VALUES($1,$2,$3,'production')",[subId,account.id,listing.id]);
+    await db.query("INSERT INTO provider_subscription_payments(id,subscription_id,account_id,listing_id,environment,kind,status,payment_request_id,idempotency_key,request_ciphertext,consent_version,consent_at,merchant_fingerprint) VALUES($1,$2,$3,$4,'production','initial','succeeded',$1,$5,'fixture','fixture',now(),'fixture')",[paymentId,subId,account.id,listing.id,crypto.randomUUID()]);
+    await db.query("INSERT INTO provider_subscription_invoices(id,payment_id,billing_ciphertext,net,vat,gross,currency) VALUES($1,$2,'fixture',5000,1350,6350,'HUF')",[invoiceId,paymentId]);
+    const invoiceRoute='/api/admin/provider-subscriptions/invoices/'+invoiceId,invoice={status:'issued',invoice_number:'2026/100',invoice_url:'https://invoices.example.test/100'};
+    assert.equal((await post(invoiceRoute,invoice,{csrf:false})).status,403);
+    assert.equal((await post(invoiceRoute,{...invoice,invoice_url:'javascript:alert(1)'})).status,400);
+    assert.equal((await post(invoiceRoute,invoice)).status,200);
+    assert.equal((await post(invoiceRoute,invoice)).status,200,'Recording the same issued invoice is idempotent');
+    assert.equal((await post(invoiceRoute,{...invoice,invoice_number:'2026/other'})).status,409,'An issued document cannot be silently replaced');
+    const credit={status:'credited',invoice_number:'2026/C100',invoice_url:'https://invoices.example.test/C100'};
+    assert.equal((await post(invoiceRoute,credit)).status,409);
+    await db.query("UPDATE provider_subscription_payments SET status='succeeded',refund_amount=1000,error_code='PARTIAL_REFUND_REVIEW' WHERE id=$1",[paymentId]);
+    await db.query("UPDATE provider_subscription_invoices SET status='credit_required' WHERE id=$1",[invoiceId]);
+    assert.equal((await post(invoiceRoute,credit)).status,200,'A verified partial refund also permits its real credit note');
+    const saved=(await db.query('SELECT * FROM provider_subscription_invoices WHERE id=$1',[invoiceId])).rows[0];
+    assert.equal(saved.invoice_number,'2026/100');assert.equal(saved.invoice_url,invoice.invoice_url);assert.equal(saved.credit_note_number,'2026/C100');assert.equal(saved.credit_note_url,credit.invoice_url);
+    assert.equal((await post(invoiceRoute,credit)).status,200);
+    const earlyRefundPayment=crypto.randomUUID(),earlyRefundInvoice=crypto.randomUUID();
+    await db.query("INSERT INTO provider_subscription_payments(id,subscription_id,account_id,listing_id,environment,kind,status,refund_amount,payment_request_id,idempotency_key,request_ciphertext,consent_version,consent_at,merchant_fingerprint) VALUES($1,$2,$3,$4,'production','renewal','refunded',6350,$1,$5,'fixture','fixture',now(),'fixture')",[earlyRefundPayment,subId,account.id,listing.id,crypto.randomUUID()]);
+    await db.query("INSERT INTO provider_subscription_invoices(id,payment_id,status,billing_ciphertext,net,vat,gross,currency) VALUES($1,$2,'credit_required','fixture',5000,1350,6350,'HUF')",[earlyRefundInvoice,earlyRefundPayment]);
+    const earlyRoute='/api/admin/provider-subscriptions/invoices/'+earlyRefundInvoice;
+    assert.equal((await post(earlyRoute,credit)).body.code,'ORIGINAL_INVOICE_REQUIRED');
+    assert.equal((await post(earlyRoute,invoice)).status,200,'Refund arriving first does not prevent recording its original invoice');
+    assert.equal((await db.query('SELECT status FROM provider_subscription_invoices WHERE id=$1',[earlyRefundInvoice])).rows[0].status,'credit_required','Original invoice keeps the outstanding credit task');
+    assert.equal((await post(earlyRoute,credit)).status,200);
+    assert.equal((await post(earlyRoute,invoice)).status,200,'Original invoice replay stays idempotent after a credit');
+    assert(other.id);
+  }finally{
+    if(server)await new Promise(r=>server.close(r));await db.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end();
+  }
+});

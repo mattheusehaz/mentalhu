@@ -12,6 +12,7 @@ const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const {Pool} = require('pg');
 const {createContactService} = require('../lib/contact-inquiries.cjs');
+const {grantLegacyListings} = require('./test-billing-fixture.cjs');
 const {chromium} = require(process.env.BROWSER_TOOLS || 'playwright');
 
 assert(process.env.TEST_DATABASE_URL, 'TEST_DATABASE_URL must identify a disposable local test database');
@@ -174,7 +175,8 @@ async function main() {
     PGOPTIONS:'-c search_path=' + schema, PORT:new URL(base).port, NODE_ENV:'test', MENTAL_PUBLIC_URL:base,
     CMS_JWT_SECRET:secret, CONTACT_DATA_KEY:dataKey, CMS_ADMIN_EMAIL:'admin@example.test', CMS_ADMIN_PASSWORD:adminPassword,
     CMS_ADMIN_PASSWORD_HASH:'', SMTP_HOST:'', SMTP_USER:'', SMTP_PASSWORD:'', SMTP_FROM:'', SMTP_URL:'',
-    RESEND_API_KEY:'', BREVO_API_KEY:'', CONTACT_FROM_EMAIL:'', MAIL_FROM:''};
+    RESEND_API_KEY:'', BREVO_API_KEY:'', CONTACT_FROM_EMAIL:'', MAIL_FROM:'',
+    BARION_PAYMENTS_ENABLED:'0', BARION_RECURRING_ENABLED:'0', BARION_POS_KEY:'', BARION_PIXEL_ID:''};
   child = spawn(process.execPath, ['server.js'], {cwd:root, env, stdio:['ignore', 'pipe', 'pipe']});
   const collect = value => { output = (output + value).slice(-160000); };
   child.stdout.on('data', collect); child.stderr.on('data', collect);
@@ -322,6 +324,16 @@ async function main() {
   assert.equal(await ownerPage.locator('#providerPublicLink').isVisible(), false);
   assert.equal((await guest.request.get(base + '/api/public/listings/' + draft.listing.slug)).status(), 404);
   await fillProfile(ownerPage, applicantName, category.slug);
+  // Editorial acceptance alone cannot publish a new, unpaid provider. Only after
+  // asserting the real gate do we grant this isolated legacy fixture entitlement
+  // and continue the existing account/publication workflow.
+  const unpaid = await perform(ownerPage, 'PUT', '/api/account/provider-profile',
+    () => ownerPage.locator('#providerProfileForm button[value="publish"]').click(), 402);
+  assert.equal(unpaid.code, 'SUBSCRIPTION_REQUIRED');
+  await until(async () => await ownerPage.locator('#providerProfileForm').getAttribute('aria-busy') === 'false', 'unpaid publish denied');
+  assert.equal((await db.query('SELECT status FROM directory_listings WHERE id=$1', [draft.listing.id])).rows[0].status, 'draft');
+  assert.equal((await guest.request.get(base + '/api/public/listings/' + draft.listing.slug)).status(), 404);
+  await grantLegacyListings(db,draft.listing.id);
   const published = await saveProfile(ownerPage, 'publish');
   assert.equal(published.listing.status, 'published');
   assert.equal(await ownerPage.locator('#providerPublicLink').getAttribute('href'), published.listing.url);
@@ -435,7 +447,7 @@ async function main() {
   assert.deepEqual(layoutFailures, [], 'No horizontal document overflow across desktop and mobile screenshots');
   console.log('PROVIDER_BROWSER_OK', JSON.stringify({publicApplication:true, adminLogin:true, trashAndRestore:true,
     idempotentInvitation:true, encryptedPendingMail:true, activation:true, ownedProfile:true, publication:true,
-    categoryCounts:true, hideAndRepublish:true, registration:true, unapprovedCannotPublish:true,
+    categoryCounts:true, hideAndRepublish:true, registration:true, unapprovedCannotPublish:true, unpaidCannotPublish:true,
     resetSingleUse:true, sessionsRevoked:true, passwordChange:true, logout:true, cmsIsolation:true,
     responsiveScreenshots:true, tokenUrlAndStorageSafety:true, adminNotificationState:true,
     submissionDeepLink:true, linkedAdminLogin:true, trashedSubmissionLink:true, clearSubmissionLink:true,

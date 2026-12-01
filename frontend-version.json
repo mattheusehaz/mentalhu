@@ -4,5 +4,6 @@
   "category_navigation_count": 31,
   "frontend_scripts": "external",
   "content_source": "database",
-  "deploy_marker": "ai-identity-article-20261126-2"
+  "deploy_marker": "provider-subscriptions-barion-20261201",
+  "provider_billing": "barion-monthly-6350-v1"
 }

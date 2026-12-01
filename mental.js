@@ -7,7 +7,7 @@
   const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
   function safeNext(value) {
     if (typeof value !== 'string' || value.length > 500 || /[\\\r\n\0]/.test(value)) return '/fiokom';
-    if (value === '/fiokom' || value === '/fiokom?szolgaltato=1' || value === '/fiokom/ugyfelek') return value;
+    if (value === '/fiokom' || value === '/fiokom?szolgaltato=1' || value === '/fiokom/ugyfelek' || value === '/fiokom/elofizetes') return value;
     return /^\/szolgaltato\/[a-zA-Z0-9_-]+(?:#ertekelesek)?$/.test(value) ? value : '/fiokom';
   }
   let accountSessionRequest,accountSessionGeneration=0,accountSessionPending=false;

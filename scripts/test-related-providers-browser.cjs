@@ -14,6 +14,7 @@ const {chromium} = require(process.env.BROWSER_TOOLS || 'playwright');
 const {createArticleService} = require('../lib/public-articles.cjs');
 const {createReaderLocationService, COOKIE_NAME} = require('../lib/reader-location.cjs');
 const {resolveCity} = require('../lib/hungary-locations.cjs');
+const {grantLegacyListings} = require('./test-billing-fixture.cjs');
 
 const root = path.resolve(__dirname, '..');
 const storageKey = 'mental-provider-location-v1';
@@ -42,7 +43,7 @@ async function fixture() {
   }
   try {
     await control.query('CREATE SCHEMA ' + schema); created = true;
-    for (const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql']) await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
+    for (const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql','016_provider_accounts.sql','018_provider_listing_owners.sql','024_provider_subscriptions.sql']) await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
     await db.query(`INSERT INTO articles(slug,title,category,excerpt,content_html,status,published_at,reading_minutes)
       VALUES('a-szorongas-megertese','A szorongás megértése','Szorongás','Mit jeleznek a mindennapi érzéseink, és mikor kérjünk segítséget?',$1,'published',now()-interval '1 day',4)`, [
       '<p>Az érzéseink megismerése közelebb vihet önmagunkhoz. Ebben az izolált tesztcikkben a szorongásról és a támogatás kereséséről olvashatsz.</p><h2>Amikor jólesik beszélni róla</h2>' + '<p>A mindennapi nehézségekhez különféle segítség kapcsolódhat. A tájékozódás első lépését a saját kérdéseink megfogalmazása jelentheti.</p>'.repeat(6)
@@ -59,6 +60,7 @@ async function fixture() {
     for (const values of entries) {
       const id = (await db.query("INSERT INTO directory_listings(slug,name,city,online_available,status,published_at,specialties) VALUES($1,$2,$3,$4,'published',now()-interval '1 day','Szorongás, felnőtt konzultáció') RETURNING id",values)).rows[0].id;
       await db.query('INSERT INTO directory_listing_categories VALUES($1,$2)',[id,category]);
+      await grantLegacyListings(db,id);
     }
     const app = express();
     app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'"],fontSrc:["'self'"],imgSrc:["'self'",'data:']}}}));

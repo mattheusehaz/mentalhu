@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { providerSelection, selectRelatedProviders } = require('../lib/related-providers.cjs');
 const { renderRelatedProviders } = require('../lib/article-views.cjs');
+const { createRecommendationEntitlements } = require('./test-billing-fixture.cjs');
 
 const slugs = groups => [...new Set(groups.flatMap(group => group.slugs))];
 test('topic selection prioritizes relevant categories and never routes clinical topics to alternative listings', () => {
@@ -101,6 +102,7 @@ test('database selection respects state, category, audience, duplicate membershi
     await client.query(`CREATE TEMP TABLE directory_categories(id bigint PRIMARY KEY,slug text,name text,active boolean,verification_level text,sort_order integer);
       CREATE TEMP TABLE directory_listings(id bigint PRIMARY KEY,slug text,name text,kind text,status text,city text,online_available boolean,short_description text,specialties text,published_at timestamptz);
       CREATE TEMP TABLE directory_listing_categories(listing_id bigint,category_id bigint,PRIMARY KEY(listing_id,category_id));`);
+    const billing = await createRecommendationEntitlements(client);
     const categories = [
       [1, 'pszichiaterek', 'Pszichiáterek', true, 'healthcare'],
       [2, 'pszichologusok', 'Pszichológusok', true, 'professional'],
@@ -110,9 +112,10 @@ test('database selection respects state, category, audience, duplicate membershi
       [6, 'gyermekkori-diagnosztika', 'Gyermekkori diagnosztikák', true, 'healthcare']
     ];
     for (const category of categories) await client.query('INSERT INTO directory_categories VALUES($1,$2,$3,$4,$5,10)', category);
-    async function listing(id, { status = 'published', kind = 'provider', specialty = 'Felnőtt ADHD', category = 1, future = false } = {}) {
+    async function listing(id, { status = 'published', kind = 'provider', specialty = 'Felnőtt ADHD', category = 1, future = false, entitled = true } = {}) {
       await client.query(`INSERT INTO directory_listings VALUES($1,$2,$3,$4,$5,'Budapest',true,'',$6,now() + $7 * interval '1 day')`, [id, 'provider-' + id, 'Szolgáltató ' + id, kind, status, specialty, future ? 1 : -1]);
       await client.query('INSERT INTO directory_listing_categories VALUES($1,$2)', [id, category]);
+      if (entitled) await billing.grant(id);
     }
     for (let id = 1; id <= 8; id++) await listing(id);
     await client.query('INSERT INTO directory_listing_categories VALUES(1,2)');
@@ -124,6 +127,7 @@ test('database selection respects state, category, audience, duplicate membershi
     await listing(105, { category: 4 });
     await listing(106, { category: 5 });
     await listing(107, { specialty: 'Általános pszichiátria' });
+    await listing(108, { entitled: false });
     await listing(201, { specialty: 'Gyermekpszichiátria, gyermek ADHD' });
     await listing(202, { category: 6, specialty: 'Gyermekkori diagnosztika' });
     await listing(203, { category: 2, specialty: 'Gyermekpszichológia' });

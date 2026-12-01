@@ -3,6 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {spawn}=require('node:child_process');const {once}=require('node:events');const {Pool}=require('pg');
 const express=require('express'),cookieParser=require('cookie-parser'),jwt=require('jsonwebtoken');
 const {buildDatabaseConfig}=require('../lib/database-config.cjs');const {createContactService}=require('../lib/contact-inquiries.cjs');
+const {grantPublishedCatalogFixtures}=require('./test-billing-fixture.cjs');
 const u=new URL(process.env.DATABASE_URL||'http://invalid');assert(['127.0.0.1','localhost'].includes(u.hostname)&&/test/.test(u.pathname),'Disposable local test database required');
 const db=new Pool(buildDatabaseConfig()),root=path.resolve(__dirname,'..'),base='http://127.0.0.1:18081';
 const manifest=JSON.parse(fs.readFileSync(path.join(root,'catalog-release.json'),'utf8'));
@@ -10,10 +11,14 @@ const secret=crypto.randomBytes(48).toString('hex'),adminPassword=crypto.randomB
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function req(url,options={}){return fetch(url.startsWith('http')?url:base+url,{...options,signal:AbortSignal.timeout(20000)});}
 async function read(route){const r=await req(route);assert.equal(r.status,200,route+' '+output);return r;}
-async function start(){child=spawn(process.execPath,['server.js'],{cwd:root,env:{...process.env,PORT:'18081',NODE_ENV:'test',CMS_JWT_SECRET:secret,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:adminPassword},stdio:['ignore','pipe','pipe']});child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>output+=x);for(let i=0;i<100;i++){assert.equal(child.exitCode,null,output);try{const r=await req('/health/ready');if(r.ok)return r.json();}catch{}await wait(200);}throw Error('Server never ready: '+output);}
+async function start(){child=spawn(process.execPath,['server.js'],{cwd:root,env:{...process.env,PORT:'18081',NODE_ENV:'test',CMS_JWT_SECRET:secret,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:adminPassword,BARION_PAYMENTS_ENABLED:'0',BARION_RECURRING_ENABLED:'0',BARION_POS_KEY:'',BARION_PIXEL_ID:''},stdio:['ignore','pipe','pipe']});child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>output+=x);for(let i=0;i<100;i++){assert.equal(child.exitCode,null,output);try{const r=await req('/health/ready');if(r.ok)return r.json();}catch{}await wait(200);}throw Error('Server never ready: '+output);}
 async function stop(){if(child&&child.exitCode===null){const done=once(child,'exit');child.kill('SIGTERM');await Promise.race([done,wait(2000)]);if(child.exitCode===null)child.kill('SIGKILL');}}
 async function catalogTests(){
- const health=await start();assert(health.listings>=1000);assert.equal(health.categories,31);
+ await start();
+ // Bundled catalog rows are inserted after migrations on a fresh test database.
+ // Explicitly model them as existing free providers for this catalog regression.
+ await grantPublishedCatalogFixtures(db);
+ const health=await(await read('/health/ready')).json();assert(health.listings>=1000);assert.equal(health.categories,31);
  const cats=await (await read('/api/public/categories')).json();assert.equal(cats.length,31);assert(cats.every(x=>x.listing_count>=20),JSON.stringify(cats.filter(x=>x.listing_count<20)));
  const home=await (await read('/')).text();assert(home.includes('data-total="'+health.listings+'"'));
  const badges=[...home.matchAll(/<small\b([^>]*\bdata-count="([^"]+)"[^>]*)>([\s\S]*?)<\/small>/g)];assert.equal(badges.length,39);
