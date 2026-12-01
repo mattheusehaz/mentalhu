@@ -6,9 +6,20 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 async function assertTestDatabase(db) {
-  const {rows:[database]} = await db.query('SELECT current_database() AS name,host(inet_server_addr()) AS address');
-  assert(/test/i.test(database.name) && ['127.0.0.1','::1'].includes(database.address),
+  // Inspect the effective pg Client configuration, including a Pool's parsed
+  // connectionString overrides. A loopback port can forward to Docker Postgres,
+  // whose server-side inet_server_addr() is then a container bridge address.
+  const client = db.connectionParameters ? db : await db.connect();
+  try {
+    const config = client.connectionParameters;
+    assert(config && ['127.0.0.1','localhost','::1'].includes(config.host)
+      && /test/i.test(config.database),
     'Billing fixtures require a disposable loopback test database');
+    const {rows:[database]} = await client.query('SELECT current_database() AS name');
+    assert(/test/i.test(database.name), 'Billing fixtures require a disposable loopback test database');
+  } finally {
+    if (client !== db) client.release();
+  }
 }
 
 // The long fixture lifetime keeps unrelated account/catalog tests independent of
