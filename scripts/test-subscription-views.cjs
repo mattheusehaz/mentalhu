@@ -5,13 +5,16 @@ const assert=require('node:assert/strict');
 const {parseDocument}=require('htmlparser2');
 const views=require('../lib/subscription-views.cjs');
 const {renderProviderPage}=require('../lib/provider-views.cjs');
+const {subscriptionPresentation}=require('../subscription.js');
+const {FREE_LAUNCH_UNTIL}=require('../lib/provider-promotions.cjs');
+const AFTER_PROMOTION=new Date(FREE_LAUNCH_UNTIL);
 const all=node=>[node,...(node.children||[]).flatMap(all)];
 const elements=markup=>all(parseDocument(markup));
 const text=node=>(node.type==='text'?node.data:'')+(node.children||[]).map(text).join('');
 const main=markup=>elements(markup).find(node=>node.attribs?.id==='tartalom');
 
 test('checkout has independent unselected consents, all billing fields and an explicit price commitment',()=>{
-  const nodes=elements(views.renderSubscriptionPage());
+  const nodes=elements(views.renderSubscriptionPage(AFTER_PROMOTION));
   const form=nodes.find(node=>node.attribs?.id==='subscriptionCheckoutForm');assert(form);
   const controls=all(form).filter(node=>['input','select','button'].includes(node.name));
   for(const name of ['terms_accepted','privacy_accepted','recurring_accepted','service_start_accepted']){
@@ -56,9 +59,39 @@ test('private checkout is noindex, Barion logo precedes billing, and payment res
   assert.match(markup,/<div id="subscriptionDashboard" hidden>/);
 });
 
-test('reader account advertises the paid provider option and links to existing subscription without collecting card data',()=>{
-  const markup=renderProviderPage('account');
+test('after the promotion the reader account advertises the paid provider option without collecting card data',()=>{
+  const markup=renderProviderPage('account',AFTER_PROMOTION);
   assert.match(markup,/id="providerSubscriptionCard"/);assert.match(markup,/href="\/fiokom\/elofizetes"/);
   assert.match(markup,/5 000 Ft \+ áfa \/ hó/);assert.match(markup,/bruttó 6 350 Ft/);
   assert.match(renderProviderPage('privacy'),/fizetesi-adatkezeles/);
+});
+
+test('listing launch offer ends at Budapest midnight and preserves later prices and legacy rights',()=>{
+  const lastFree=new Date(Date.parse(FREE_LAUNCH_UNTIL)-1);
+  for(const [now,free] of [[lastFree,true],[AFTER_PROMOTION,false]]){
+    const account=elements(views.renderSubscriptionPage(now)),launch=account.find(node=>node.attribs?.id==='subscriptionLaunch');
+    assert.equal(!Object.hasOwn(launch.attribs,'hidden'),free);
+    const pricing=elements(views.renderProviderPricingPage(now));
+    const plan=pricing.find(node=>(node.attribs?.class||'').split(' ').includes('subscription-pricing-plan'));
+    const price=all(plan).find(node=>(node.attribs?.class||'').split(' ').includes('subscription-price'));
+    assert.match(text(price),free?/0 Ft/:/5 000 Ft \+ áfa/);
+    const copy=text(main(views.renderProviderPricingPage(now)));
+    assert.match(copy,/6 350 Ft/);assert.match(copy,/2028\. december 31/);
+    if(free){assert.match(copy,/bankkártyát/i);assert.match(copy,/nem indít automatikus fizetést/);}
+  }
+  const terms=text(main(views.renderSubscriptionTerms()));
+  assert.match(terms,/2027\. március 31\. napjának végéig/);assert.match(terms,/Europe\/Budapest/);
+  assert.match(terms,/külön aktiválása és fizetési felhatalmazása/);
+});
+
+test('authenticated listing UI uses server eligibility and cannot start checkout during the general or legacy free period',()=>{
+  const paid={ready:true,can_checkout:true,payments:[],offer:{active:false},entitlement:{active:false,reason:'payment_required'}};
+  assert.equal(subscriptionPresentation(paid).canCheckout,true);
+  const launch={...paid,ready:false,offer:{active:true},entitlement:{active:true,reason:'launch_free',free_until:FREE_LAUNCH_UNTIL}};
+  assert.deepEqual(subscriptionPresentation(launch),{launch:true,free:true,legacy:false,canCheckout:false});
+  const legacy={...launch,entitlement:{active:true,reason:'legacy_free',free_until:'2028-12-31T23:00:00.000Z'}};
+  assert.equal(subscriptionPresentation(legacy).legacy,true);assert.equal(subscriptionPresentation(legacy).canCheckout,false);
+  assert.equal(subscriptionPresentation({...legacy,offer:{active:false},ready:true}).canCheckout,false);
+  assert.equal(subscriptionPresentation({...paid,offer:{active:true}}).canCheckout,false,'even a contradictory server checkout flag cannot offer a payment during launch');
+  assert.equal(subscriptionPresentation({...paid,payments:[{status:'uncertain'}]}).canCheckout,false);
 });

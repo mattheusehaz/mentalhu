@@ -24,17 +24,32 @@
   function gatewayUrl(value){try{const url=new URL(value);return url.protocol==='https:'&&['secure.barion.com','secure.test.barion.com'].includes(url.hostname.toLowerCase())&&!url.port&&!url.username&&!url.password?url.href:'';}catch{return '';}}
   function privateImageUrl(value,origin){try{const url=new URL(value,origin);return url.origin===origin&&!url.search&&!url.hash&&/^\/api\/(?:provider\/publications|admin\/provider-publications)\/[a-f0-9-]{36}\/images\/[a-f0-9-]{36}$/i.test(url.pathname)?url.pathname:'';}catch{return '';}}
   const planMatches=plan=>plan?.net===10000&&plan?.vat===2700&&plan?.gross===12700&&plan?.currency==='HUF'&&plan?.recurring===false;
-  if(typeof module==='object'&&module.exports)module.exports={count,characterCount,paragraphs,textError,imageTextError,gatewayUrl,privateImageUrl,planMatches};
+  const labels={draft:'Piszkozat',submitted:'Ellenőrzésre vár',changes_requested:'Javításra visszaküldve',rejected:'Elutasítva',approved:'Elfogadva, fizetésre vár',payment_pending:'Fizetés ellenőrzése',paid:'Kifizetve, közzétételre vár',published:'Megjelent',unpublished:'Megjelenés szünetel',refunded:'Visszatérítve',created:'Előkészítés alatt',starting:'Fizetés indítása',pending:'Fizetés folyamatban',succeeded:'Sikeres',failed:'Sikertelen',cancelled:'Megszakítva',expired:'Lejárt',uncertain:'Ellenőrzés alatt',manual_review:'Egyeztetés szükséges'};
+  function publicationPresentation(data={},publication=data.publication||{}){
+    const launch=data.offer?.active===true,granted=Boolean(publication.free_grant&&publication.free_grant.revision===publication.revision);
+    return {launch,granted,free:publication.is_free===true||granted};
+  }
+  function publicationLabel(publication={},data={}){
+    const {launch,free}=publicationPresentation(data,publication);
+    if(publication.status==='approved'&&launch)return free?'Elfogadva, díjmentes közzétételre vár':'Elfogadva';
+    if(publication.status==='published'&&free)return 'Díjmentesen megjelent';
+    if(publication.status==='unpublished'&&free)return 'Díjmentes megjelenés szünetel';
+    return labels[publication.status]||'Ellenőrzés alatt';
+  }
+  function canOrderPublication(data={}){
+    const p=data.publication||{},promotion=publicationPresentation(data),payments=Array.isArray(data.payments)?data.payments:Array.isArray(p.payments)?p.payments:[];
+    return !promotion.launch&&!promotion.free&&data.ready===true&&data.membership?.active===true&&p.status==='approved'&&p.can_checkout===true&&typeof p.revision==='string'&&p.revision.length>0&&p.revision===p.approved_revision&&planMatches(data.plan)&&!payments.some(payment=>['created','starting','pending','uncertain','manual_review'].includes(payment.status));
+  }
+  if(typeof module==='object'&&module.exports)module.exports={count,characterCount,paragraphs,textError,imageTextError,gatewayUrl,privateImageUrl,planMatches,publicationPresentation,publicationLabel,canOrderPublication};
   if(typeof document==='undefined')return;
   const root=document.querySelector('[data-publication-page]');if(!root)return;
   const paymentMode=root.dataset.publicationPage==='payment';
   const $=id=>document.getElementById(id);
-  const labels={draft:'Piszkozat',submitted:'Ellenőrzésre vár',changes_requested:'Javításra visszaküldve',rejected:'Elutasítva',approved:'Elfogadva, fizetésre vár',payment_pending:'Fizetés ellenőrzése',paid:'Kifizetve, közzétételre vár',published:'Megjelent',unpublished:'Megjelenés szünetel',refunded:'Visszatérítve',created:'Előkészítés alatt',starting:'Fizetés indítása',pending:'Fizetés folyamatban',succeeded:'Sikeres',failed:'Sikertelen',cancelled:'Megszakítva',expired:'Lejárt',uncertain:'Ellenőrzés alatt',manual_review:'Egyeztetés szükséges'};
   const pendingStatuses=new Set(['created','starting','pending','uncertain','manual_review']);
   const dateFmt=new Intl.DateTimeFormat('hu-HU',{timeZone:'Europe/Budapest',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
   const date=value=>value&&Number.isFinite(new Date(value).getTime())?dateFmt.format(new Date(value)):'–';
   const money=value=>new Intl.NumberFormat('hu-HU',{style:'currency',currency:'HUF',maximumFractionDigits:0}).format(Number(value)||0);
-  const badge=status=>'<span class="publication-badge" data-state="'+esc(status)+'">'+esc(labels[status]||'Ellenőrzés alatt')+'</span>';
+  const badge=(status,publication={})=>'<span class="publication-badge" data-state="'+esc(status)+'">'+esc(publicationLabel({...publication,status},state.data||{}))+'</span>';
   const query=new URLSearchParams(location.search),requestedId=query.get('id')||'';
   const suppliedPayment=query.get('paymentId')||query.get('paymentid')||'';
   const state={csrf:'',data:null,items:[],publication:null,loading:false,busy:false,dirty:false,imageDrafts:new Map(),sequence:0,page:1,pages:1,total:0,selectedId:UUID.test(requestedId)?requestedId:'',returnId:/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(suppliedPayment)?suppliedPayment:'',billingFilled:false,poll:null,pollCount:0,refreshAfter:0,refreshing:false,redirecting:false};
@@ -67,12 +82,18 @@
     if(Number.isInteger(data.page))state.page=data.page;
     if(Number.isInteger(data.pages))state.pages=Math.max(1,data.pages);
     if(Number.isInteger(data.total))state.total=data.total;
-    const membership=state.data.membership||{},quota=state.data.quota||{};
+    const membership=state.data.membership||{},quota=state.data.quota||{},launch=state.data.offer?.active===true;
     $('publicationApp').hidden=false;$('publicationLoading').hidden=true;$('publicationLogin').hidden=true;$('publicationRetry').hidden=true;
-    $('publicationMembership').textContent=membership.active?'Aktív tagság':'Tagság szükséges';
-    $('publicationMembershipNote').textContent=membership.listing_name||'A kedvezményhez a fiókodhoz rendelt saját szolgáltatói adatlap szükséges.';
+    $('publicationMembership').textContent=membership.active?['legacy_free','launch_free'].includes(membership.reason)?'Díjmentes tagság':'Aktív tagság':'Saját, elfogadott adatlap szükséges';
+    const freeEnd=membership.free_until&&Number.isFinite(new Date(membership.free_until).getTime())?new Intl.DateTimeFormat('hu-HU',{timeZone:'Europe/Budapest',year:'numeric',month:'long',day:'numeric'}).format(new Date(new Date(membership.free_until).getTime()-1)):'';
+    $('publicationMembershipNote').textContent=(membership.listing_name||'A megjelenéshez a fiókodhoz rendelt saját szolgáltatói adatlap szükséges.')+(freeEnd?' · Díjmentes adatlap: '+freeEnd+' napjának végéig.':'');
+    $('publicationLaunch').hidden=!launch;
+    $('publicationBenefitIntro').textContent=launch?'2027. március 31. napjának végéig minden cikkmegjelenés díjmentes. A szerkesztőség az elfogadott változatot külön közzéteszi, bankkártya és fizetés nélkül.':'Oszd meg tapasztalatodat egy közérthető írásban. A szerkesztőség átnézi a kéziratot; az elfogadott változat után következik az egyszeri fizetés, majd a külön szerkesztőségi közzététel.';
+    $('publicationPrice').innerHTML=(launch?'<span>2027. március 31. napjának végéig</span><strong>0 <span>Ft</span></strong><p>Bankkártya nélkül. Utána külön megrendeléssel 10 000 Ft + áfa, bruttó 12 700 Ft / cikk, a tagságon felül.</p>':'<span>Tagi megjelenési díj, cikkenként</span><strong>10 000 <span>Ft + áfa</span></strong><p>Bruttó <b>12 700 Ft</b> · egyszeri díj a tagságon felül</p>')+'<small>Referenciaár: 30 000 Ft + áfa / cikk</small>';
+    $('publicationChargeStep').innerHTML=launch?'<span>Díjmentes megjelenés</span><small>Fizetés és bankkártya nélkül</small>':'<span>Egyszeri fizetés</span><small>Bruttó 12 700 Ft</small>';
+    $('publicationSubmitIntro').textContent='A beküldés a most mentett változatot rögzíti. A szerkesztőség módosítást kérhet vagy indoklással elutasíthatja. '+(launch?'Az elfogadott változat 2027. március 31-ig fizetés nélkül közzétehető.':'Fizetés csak az elfogadás után következik.');
     $('publicationGate').hidden=membership.active===true;
-    $('publicationGateText').textContent='Aktív fizetett tagsággal vagy a meglévő adatlapok 2028 végéig biztosított díjmentes tagságával küldhetsz be cikket. Saját adatlaphoz addig is készíthetsz és szerkeszthetsz piszkozatot. Ha a már nyilvános adatlapod még nincs a fiókodhoz rendelve, kérj hozzárendelést az Impresszumban megadott elérhetőségen.';
+    $('publicationGateText').textContent=(launch?'A díjmentes cikkbeküldéshez is a fiókodhoz rendelt saját, elfogadott szolgáltatói adatlap szükséges. A megjelenés 2027. március 31-ig díjmentes; bankkártyát nem kell megadnod. ':'Aktív fizetett tagsággal vagy a meglévő adatlapok 2028 végéig biztosított díjmentes tagságával küldhetsz be cikket. ')+'Saját adatlaphoz addig is készíthetsz és szerkeszthetsz piszkozatot. Ha a már nyilvános adatlapod még nincs a fiókodhoz rendelve, kérj hozzárendelést az Impresszumban megadott elérhetőségen.';
     $('publicationMonth').textContent=/^\d{4}-\d{2}$/.test(quota.month||'')?quota.month.replace('-','. ')+'. · megjelenési keret':'Havi megjelenési keret';
     const remaining=Number.isInteger(quota.remaining)?quota.remaining:0;
     $('publicationQuota').textContent=Math.max(0,remaining)+' szabad hely / '+(Number.isInteger(quota.limit)?quota.limit:2);
@@ -84,7 +105,7 @@
     const filter=$('publicationFilter').value,items=state.items.filter(item=>!filter||item.status===filter);
     $('publicationResults').textContent=state.total+' kézirat'+(filter?' a választott állapotban.':'.');
     $('publicationPageNumber').textContent=state.page+' / '+state.pages;
-    $('publicationList').innerHTML=items.length?items.map(item=>'<button type="button" class="publication-item" data-publication-id="'+esc(item.id)+'" aria-pressed="'+String(item.id===state.publication?.id)+'"><strong>'+esc(item.title||'Cím nélküli kézirat')+'</strong>'+badge(item.status)+'<span class="publication-small">'+esc(date(item.updated_at||item.created_at))+' · '+esc(item.char_count??characterCount(item))+' karakter</span></button>').join(''):'<p class="provider-notice">'+(filter?'Ebben az állapotban nincs cikked.':'Még nincs kéziratod. Az „Új kézirat” gombbal kezdheted el az elsőt.')+'</p>';
+    $('publicationList').innerHTML=items.length?items.map(item=>'<button type="button" class="publication-item" data-publication-id="'+esc(item.id)+'" aria-pressed="'+String(item.id===state.publication?.id)+'"><strong>'+esc(item.title||'Cím nélküli kézirat')+'</strong>'+badge(item.status,item)+'<span class="publication-small">'+esc(date(item.updated_at||item.created_at))+' · '+esc(item.char_count??characterCount(item))+' karakter</span></button>').join(''):'<p class="provider-notice">'+(filter?'Ebben az állapotban nincs cikked.':'Még nincs kéziratod. Az „Új kézirat” gombbal kezdheted el az elsőt.')+'</p>';
   }
   function editorValues(){const form=$('publicationEditor');return {title:form.elements.title.value,excerpt:form.elements.excerpt.value,body:form.elements.body.value,category:form.elements.category.value};}
   function hasUnsaved(){return state.dirty||state.imageDrafts.size>0;}
@@ -137,7 +158,7 @@
     $('publicationWelcome').hidden=true;$('publicationSelected').hidden=false;
     $('publicationDetailTitle').textContent=p.title||'Új kézirat';
     $('publicationRevision').textContent='Mentett változat: '+String(p.revision||'')+' · '+date(p.updated_at||p.created_at);
-    $('publicationStatus').innerHTML=badge(p.status)+(p.approved_revision?'<p>Elfogadott változat: '+esc(p.approved_revision)+'</p>':'');
+    $('publicationStatus').innerHTML=badge(p.status,p)+(p.approved_revision?'<p>Elfogadott változat: '+esc(p.approved_revision)+'</p>':'');
     $('publicationReviewNote').hidden=!p.review_note;$('publicationReviewNote').textContent=p.review_note?'Szerkesztőségi visszajelzés\n'+p.review_note:'';
     const canEdit=editable(),form=$('publicationEditor');form.hidden=!canEdit;
     for(const key of ['title','excerpt','body'])form.elements[key].value=p[key]||'';
@@ -146,13 +167,18 @@
     $('publicationPreviewPanel').hidden=canEdit;$('publicationPreviewToggle').setAttribute('aria-expanded',String(!canEdit));
     renderPreview(p);renderImages();updateCounter();renderList();
     const notes={submitted:'A mentett kéziratot a szerkesztőség ellenőrzi. Ha változtatnál rajta, a beküldést előbb vond vissza.',changes_requested:'A szerkesztőség módosítást kért. Javítsd és mentsd a kéziratot, majd küldd be újra.',rejected:'A kéziratot a megadott indokkal elutasították. Ha átdolgozod, a mentett új változatot ismét beküldheted.',approved:'A szerkesztőség ezt a változatot elfogadta. Az egyszeri megjelenési díjat a külön fizetési oldalon rendezheted.',payment_pending:'A fizetés eredménye ellenőrzés alatt áll. A külön fizetési oldalon folytathatod vagy ellenőrizheted a tranzakciót.',paid:'A díj sikeresen visszaigazolva. A cikket külön a szerkesztőség teszi közzé, a havi keret figyelembevételével; ezért újabb díjat nem kell fizetned.',published:'A cikk megjelent. A kifizetett és közzétett változat ezen a felületen nem módosítható.',unpublished:'A cikk nyilvános megjelenését a szerkesztőség szünetelteti. Ez önmagában nem jelent visszatérítést; a részletekről a szerkesztőségtől kérhetsz tájékoztatást.',refunded:'A fizetés visszatérítését a rendszer visszaigazolta. A fizetési előzményekben ellenőrizheted a részleteket.'};
+    const promotion=publicationPresentation(state.data,p),payments=paymentItems(data);
+    if(promotion.launch&&p.status==='approved')notes.approved=promotion.free?'A szerkesztőség ezt a változatot elfogadta, és 2027. március 31. napjának végéig díjmentesen közzéteheti. Nem kell fizetned vagy bankkártyát megadnod. A jóváhagyás önmagában nem hosszabbítja meg a díjmentes időszakot.':'A szerkesztőség ezt a változatot elfogadta. A díjmentes közzétételhez saját, elfogadott és aktív szolgáltatói adatlap, valamint szabad havi keret szükséges.';
+    if(promotion.launch&&p.status==='payment_pending')notes.payment_pending='Egy korábban indított fizetés eredménye ellenőrzés alatt áll. A díjmentes időszakban ne indíts vagy folytass új terhelést; a meglévő tranzakció állapota a fizetési oldalon ellenőrizhető.';
+    if(promotion.free&&p.status==='published')notes.published='A cikk díjmentesen megjelent. A közzétett változat ezen a felületen nem módosítható; ezért a megjelenésért később sem számítunk fel visszamenőleges díjat.';
+    if(promotion.free&&p.status==='unpublished')notes.unpublished='A díjmentesen megjelent cikk nyilvános megjelenését a szerkesztőség szünetelteti. A korábban jóváhagyott változat újra megjelentetése nem jár új díjjal.';
     let actions=notes[p.status]?'<p>'+esc(notes[p.status])+'</p>':'';
-    if(['approved','payment_pending','paid','published','unpublished','refunded'].includes(p.status))actions+='<a class="provider-button'+(p.status==='approved'?' provider-button-primary':'')+'" href="/fiokom/cikkfizetes?id='+encodeURIComponent(p.id)+'" rel="noreferrer">'+(p.status==='approved'?'Megjelenési díj rendezése':'Fizetés és számla megtekintése')+'</a>';
+    if((!promotion.launch&&!promotion.free&&p.status==='approved')||payments.length)actions+='<a class="provider-button'+(p.status==='approved'&&!promotion.launch?' provider-button-primary':'')+'" href="/fiokom/cikkfizetes?id='+encodeURIComponent(p.id)+'" rel="noreferrer">'+(p.status==='approved'&&!promotion.launch&&!promotion.free?'Megjelenési díj rendezése':'Fizetés és számla megtekintése')+'</a>';
     if(p.can_withdraw===true)actions+='<button type="button" class="provider-button" data-publication-withdraw>Beküldés visszavonása javításhoz</button>';
     const publicUrl=safeArticleUrl(p.article_url);if(p.status==='published'&&publicUrl)actions+='<a class="provider-button" href="'+esc(publicUrl)+'" target="_blank" rel="noopener noreferrer">Megjelent cikk megnyitása</a>';
     if(canEdit&&!paymentItems(data).some(payment=>pendingStatuses.has(payment.status)||payment.status==='succeeded'))actions+='<button class="provider-text-button" type="button" data-publication-delete>Kézirat törlése</button>';
     $('publicationNextActions').innerHTML=actions;
-    const payments=paymentItems(data);$('publicationHistorySection').hidden=!payments.length;$('publicationPayments').innerHTML=paymentTable(payments);
+    $('publicationHistorySection').hidden=!payments.length;$('publicationPayments').innerHTML=paymentTable(payments);
     history.replaceState(null,'','/fiokom/cikkek?id='+encodeURIComponent(p.id));
     updateEditorActions();if(focus)$('publicationDetailTitle').focus({preventScroll:true});
   }
@@ -209,24 +235,34 @@
     window.addEventListener('beforeunload',event=>{if(hasUnsaved()){event.preventDefault();event.returnValue='';}});
   }
   function stopPolling(){if(state.poll)clearTimeout(state.poll);state.poll=null;}
-  function canPay(){const p=state.publication;return !state.busy&&!state.refreshing&&!state.redirecting&&Boolean(state.csrf)&&state.data?.ready===true&&state.data?.membership?.active===true&&p?.status==='approved'&&p.can_checkout===true&&sameRevision(p.revision,p.approved_revision)&&planMatches(state.data.plan)&&!paymentItems(state.data).some(payment=>pendingStatuses.has(payment.status));}
+  function canPay(){return !state.busy&&!state.refreshing&&!state.redirecting&&Boolean(state.csrf)&&canOrderPublication(state.data||{});}
   function updatePayButton(){if($('publicationPay'))$('publicationPay').disabled=!canPay();}
   function renderPayment(data){
     state.data=data;state.publication=data.publication;const p=data.publication;if(!p?.id)throw new Error('A megrendelés nem található.');state.selectedId=p.id;
     $('publicationPaymentApp').hidden=false;$('publicationLoading').hidden=true;$('publicationLogin').hidden=true;$('publicationRetry').hidden=true;
     $('publicationManuscriptLink').href='/fiokom/cikkek?id='+encodeURIComponent(p.id);
+    const promotion=publicationPresentation(data,p),free=promotion.launch||promotion.free;
     const descriptions={approved:'A megjelenés megrendelhető a szerkesztőség által elfogadott változatra.',payment_pending:'A fizetés eredményét ellenőrizzük.',paid:'A fizetést a szolgáltató sikeresnek igazolta vissza. A közzététel következő lépését a szerkesztőség végzi.',published:'A fizetés teljesült, a megjelenés elkészült.',unpublished:'A megjelenés jelenleg szünetel. Ez önmagában nem jelent visszatérítést.',refunded:'A fizetés visszatérítését a szolgáltató visszaigazolta.'};
-    $('publicationPaymentState').textContent=(data.environment==='sandbox'?'Tesztkörnyezet. A tesztfizetés nem jogosít éles közzétételre. ':'')+(descriptions[p.status]||'A fizetéshez előbb szerkesztőségi elfogadás szükséges.');
-    $('publicationPaymentFacts').innerHTML=[['Megrendelés',p.id],['Állapot',labels[p.status]||'Ellenőrzés alatt'],['Elfogadott változat',p.approved_revision||'Még nincs elfogadva']].map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('');
+    if(promotion.free&&p.status==='published')descriptions.published='A cikk díjmentesen megjelent; megjelenési díjat nem kell fizetned.';
+    if(promotion.free&&p.status==='unpublished')descriptions.unpublished='A díjmentesen megjelent cikk megjelenése szünetel. Az elfogadott változat újra megjelentetése nem jár új díjjal.';
+    if(promotion.launch&&p.status==='approved')descriptions.approved='A szerkesztőség által elfogadott változat 2027. március 31. napjának végéig díjmentesen közzétehető, a közzététel feltételeinek teljesülésekor.';
+    $('publicationPaymentState').textContent=(!free&&data.environment==='sandbox'?'Tesztkörnyezet. A tesztfizetés nem jogosít éles közzétételre. ':'')+(descriptions[p.status]||(free?'A díjmentes megjelenéshez is szerkesztőségi elfogadás szükséges.':'A fizetéshez előbb szerkesztőségi elfogadás szükséges.'));
+    $('publicationPaymentDescription').textContent=free?'Az elfogadott változat közzététele külön szerkesztőségi művelet. A díjmentes megjelenéshez bankkártyát nem kell megadnod.':'A fizetés egy szerkesztőségileg elfogadott kézirat megjelenési díja, a tagságon felül. A sikeres fizetés után a közzétételt külön a szerkesztőség végzi.';
+    $('publicationPaymentFacts').innerHTML=[['Megrendelés',p.id],['Állapot',publicationLabel(p,data)],['Elfogadott változat',p.approved_revision||'Még nincs elfogadva']].map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('');
+    $('publicationPaymentFree').hidden=!free;
+    $('publicationPaymentFreeTitle').textContent=promotion.granted?'Ez a cikk díjmentesen jelent meg':'Díjmentes cikkmegjelenés 2027. március 31-ig';
+    $('publicationPaymentFreeText').textContent=promotion.granted?'A díjmentességet a közzétett változathoz rögzítettük. Ehhez a megjelenéshez nem kapcsolódik későbbi fizetési kötelezettség.':'2027. március 31. napjának végéig, magyarországi idő szerint minden cikkmegjelenés díjmentes. A szerkesztőség a feltételek teljesülésekor közzéteheti az elfogadott változatot. A beküldés vagy elfogadás önmagában nem hosszabbítja meg a díjmentes időszakot.';
+    $('publicationPaymentSummary').innerHTML=free?'<p class="publication-eyebrow">'+(promotion.granted?'Díjmentes megjelenés':'Díjmentes időszak')+'</p><strong>0 <span>Ft</span></strong><p>'+(promotion.granted?'A közzétett változathoz nem kapcsolódik megjelenési díj.':'2027. március 31. napjának végéig, bankkártya nélkül.')+'</p><hr><p>Az időszak után új cikkmegjelenés külön megrendeléssel: 10 000 Ft + áfa, bruttó 12 700 Ft / cikk, a tagságon felül.</p>':'<p class="publication-eyebrow">Tagsági kedvezmény</p><strong>12 700 <span>Ft</span></strong><p>10 000 Ft + 2 700 Ft áfa</p><hr><p>Egy elfogadott cikk megjelenése. Egyszeri díj a tagságon felül.</p>';
     const payments=paymentItems(data),pending=payments.find(payment=>pendingStatuses.has(payment.status));
-    const checkout=canPay();$('publicationCheckout').hidden=!checkout;
+    const checkout=canOrderPublication(data);$('publicationCheckout').hidden=!checkout;
+    $('publicationCheckoutForm').querySelectorAll('fieldset').forEach(field=>field.disabled=!checkout);
     $('publicationPaymentPending').hidden=!pending;
     if(pending){
       $('publicationPaymentPendingText').textContent=pending.status==='manual_review'?'A fizetés kézi egyeztetést igényel. Kérjük, keresd az ügyfélszolgálatot az Impresszumban megadott elérhetőségen, a fizetési azonosítóval.':pending.status==='uncertain'?'A fizetés kimenetele még nem egyértelmű. Újabb fizetés helyett először ezt a tranzakciót ellenőrizzük.':'A fizetés folyamatban van, vagy a Barion végleges visszaigazolására várunk.';
-      const url=gatewayUrl(pending.gateway_url||data.gateway_url);$('publicationPaymentResume').hidden=!url||['uncertain','manual_review'].includes(pending.status);if(url)$('publicationPaymentResume').href=url;else $('publicationPaymentResume').removeAttribute('href');
+      const url=free?'':gatewayUrl(pending.gateway_url||data.gateway_url);$('publicationPaymentResume').hidden=!url||['uncertain','manual_review'].includes(pending.status);if(url)$('publicationPaymentResume').href=url;else $('publicationPaymentResume').removeAttribute('href');
     }
     const final=['paid','published','unpublished','refunded'].includes(p.status);
-    $('publicationPaymentUnavailable').hidden=checkout||Boolean(pending)||final;
+    $('publicationPaymentUnavailable').hidden=free||checkout||Boolean(pending)||final;
     if(!$('publicationPaymentUnavailable').hidden){
       $('publicationPaymentUnavailableTitle').textContent=data.ready===true?'A fizetés feltételei még nem teljesülnek':'Az online fizetés előkészítés alatt áll';
       $('publicationPaymentUnavailableText').textContent=!planMatches(data.plan)?'A megrendelés díjadatai megváltoztak vagy nem tölthetők be biztonságosan. A folytatás előtt kérj segítséget az Impresszumban megadott elérhetőségen.':data.ready!==true?'A fizetési kapcsolódás még nincs bekapcsolva. A már elfogadott kéziratot a fiókodban megőriztük.':data.membership?.active!==true?'Az egyszeri tagi kedvezmény igénybevételéhez aktív tagság szükséges. A tagságodat a fiókodban ellenőrizheted.':'A kézirat aktuális változatát előbb el kell fogadnia a szerkesztőségnek. A kézirat oldalán láthatod a következő lépést.';

@@ -1,16 +1,29 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {nextBillingDate,validateBilling,validateSucceeded,PLAN}=require('../lib/provider-subscriptions.cjs');
+const {createProviderSubscriptionService,nextBillingDate,validateBilling,validateSucceeded,PLAN,CONSENT_VERSION}=require('../lib/provider-subscriptions.cjs');
+const {FREE_LAUNCH_UNTIL}=require('../lib/provider-promotions.cjs');
 const {barionConfig,createBarionClient,gatewayUrl}=require('../lib/barion.cjs');
 const crypto=require('node:crypto');
 const env={BARION_ENVIRONMENT:'production',BARION_POS_KEY:crypto.randomUUID(),BARION_PAYEE_EMAIL:'payee@example.test',BARION_PAYMENTS_ENABLED:'1',BARION_RECURRING_ENABLED:'1',BARION_PIXEL_ID:'BP-1234567890-01'};
 const billing={billing_name:'Teszt Szolgáltató Kft.',billing_tax_number:'12345678-2-42',billing_postal_code:'1162',billing_city:'Budapest',billing_address:'Teszt utca 1.',billing_country:'HU',terms_accepted:true,privacy_accepted:true,recurring_accepted:true,service_start_accepted:true};
 test('Fixed price, consent and Hungarian B2B billing',()=>{
  assert.deepEqual([PLAN.net,PLAN.vat,PLAN.gross],[5000,1350,6350]);assert.equal(validateBilling(billing).billing_country,'HU');
+ assert.match(CONSENT_VERSION,/launch-2027q1-v3$/);
  for(const field of ['terms_accepted','privacy_accepted','recurring_accepted','service_start_accepted'])assert.throws(()=>validateBilling({...billing,[field]:false}),{code:'CONSENT_REQUIRED'});
  assert.throws(()=>validateBilling({...billing,billing_tax_number:''}),{code:'BILLING_REQUIRED'});
  assert.throws(()=>validateBilling({...billing,billing_country:'DE'}),{code:'INVALID_BILLING'});
+});
+test('Free launch refuses a paid order before collecting billing or creating a mandate, even without Barion credentials',async()=>{
+ let dbCalls=0,starts=0;const pool={query:async()=>{dbCalls++;throw new Error('Unexpected database call');},connect:async()=>{dbCalls++;throw new Error('Unexpected transaction');}};
+ for(const configured of [false,true]){
+  const service=createProviderSubscriptionService({pool,dbState:{ready:true},accounts:{},auth:()=>{},secret:'isolated-promo-unit-secret',env:configured?env:{},gateway:{config:barionConfig(configured?env:{}),start:async()=>{starts++;}},now:()=>new Date(Date.parse(FREE_LAUNCH_UNTIL)-1)});
+  await assert.rejects(service.checkout(1,{}),{code:'LAUNCH_FREE',httpStatus:409});
+ }
+ assert.equal(dbCalls,0);assert.equal(starts,0);
+ const after=createProviderSubscriptionService({pool,dbState:{ready:true},accounts:{},auth:()=>{},secret:'isolated-promo-unit-secret',env:{},now:()=>new Date(FREE_LAUNCH_UNTIL)});
+ await assert.rejects(after.checkout(1,{}),{code:'CONSENT_REQUIRED'},'At the exact Budapest end boundary, a fresh paid order again requires explicit consent');
+ assert.equal(dbCalls,0);
 });
 test('Calendar renewals retain Budapest month/day anchor through February and DST',()=>{
  const feb=nextBillingDate('2028-01-31T11:00:00Z',31);assert.equal(feb.toISOString(),'2028-02-29T11:00:00.000Z');

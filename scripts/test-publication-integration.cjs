@@ -59,6 +59,11 @@ test('paid expert articles are labelled on the reader and homepage while other e
   assert.match(renderArticle(article),/Fizetett szakértői megjelenés/);
   assert.match(renderHomeFeatured([article]),/Fizetett szakértői megjelenés/);
   assert.doesNotMatch(renderArticle({...article,publication_origin:'cms'}),/Fizetett szakértői megjelenés/);
+  const freeArticle={...article,publication_funding:'free_launch'};
+  assert.match(renderArticle(freeArticle),/Szakértői megjelenés/);
+  assert.match(renderArticle(freeArticle),/díjmentes induló időszakban jelent meg/);
+  assert.doesNotMatch(renderArticle(freeArticle),/Fizetett szakértői megjelenés|díj ellenében megjelenő/);
+  assert.doesNotMatch(renderHomeFeatured([freeArticle]),/Fizetett szakértői megjelenés/);
   for(const render of [renderProviderPricingPage,renderSubscriptionTerms,renderPaymentInformation]){
     const body=render();assert.match(body,/10 000 Ft/);assert.match(body,/12 700 Ft/);assert.match(body,/30 000 Ft/);
   }

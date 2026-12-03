@@ -237,7 +237,7 @@ test('Provider publication: isolated PostgreSQL, actual HTTP auth, content, paym
   });
 
   await t.test('Concurrent reservations and publication obey two actual appearances per Budapest month',async()=>{
-    f.setNow('2027-01-31T22:59:59Z');
+    f.setNow('2028-01-31T22:59:59Z');
     try{
       const owner=await f.seedAccount('quota-owner'),drafts=await Promise.all([draft(owner,{title:'Első havi tesztcikk'}),draft(owner,{title:'Második havi tesztcikk'}),draft(owner,{title:'Harmadik havi tesztcikk'})]);
       const attempts=await Promise.all(drafts.map(p=>owner.client.call(pathFor(p.id)+'/submit',{method:'POST',data:{expected_revision:p.revision,rights_accepted:true}})));
@@ -251,12 +251,12 @@ test('Provider publication: isolated PostgreSQL, actual HTTP auth, content, paym
       const hidden=publication(await action(published[0],'unpublish',{reason:'Izolált teszt visszavonás.'}));assert.equal(hidden.status,'unpublished');assert.equal((await row(hidden.id)).published_at.toISOString(),ledgerBefore);
       assert.equal((await owner.client.call(pathFor(remaining.id)+'/submit',{method:'POST',data:{expected_revision:remaining.revision,rights_accepted:true}})).status,409,'Unpublishing does not refund the consumed monthly appearance');
       const calls=f.gateway.calls.length,republished=publication(await action(hidden,'republish'));assert.equal((await row(republished.id)).article_id,originalPublished.article_id);assert.equal(f.gateway.calls.length,calls);assert.equal((await row(hidden.id)).published_at.toISOString(),ledgerBefore);
-      f.setNow('2027-01-31T23:00:00Z'); // February 1, 00:00 in Budapest; still January UTC.
+      f.setNow('2028-01-31T23:00:00Z'); // February 1, 00:00 in Budapest; still January UTC.
       const nextMonth=await submit(owner,remaining);assert.equal(nextMonth.status,'submitted');
       const approved=publication(await action(nextMonth,'approve')),order=await checkout(owner,approved),settled=await settle(owner,order),last=publication(await action(settled,'publish'));
-      assert.equal((await row(last.id)).published_at.toISOString(),'2027-01-31T23:00:00.000Z');
+      assert.equal((await row(last.id)).published_at.toISOString(),'2028-01-31T23:00:00.000Z');
       const months=(await f.db.query("SELECT to_char(published_at AT TIME ZONE 'Europe/Budapest','YYYY-MM') AS month,count(*)::int AS n FROM provider_publications WHERE account_id=$1 AND published_at IS NOT NULL GROUP BY month ORDER BY month",[owner.id])).rows;
-      assert.deepEqual(months,[{month:'2027-01',n:2},{month:'2027-02',n:1}]);
+      assert.deepEqual(months,[{month:'2028-01',n:2},{month:'2028-02',n:1}]);
       const beforeDuplicate=(await row(last.id)).published_at.toISOString();await action(last,'publish');assert.equal((await row(last.id)).published_at.toISOString(),beforeDuplicate);
     }finally{f.setNow(originalNow);}
   });
@@ -330,4 +330,130 @@ test('Provider publication: isolated PostgreSQL, actual HTTP auth, content, paym
 
   assert.equal(f.mailAttempts,0);
   console.log('PROVIDER_PUBLICATIONS_DB_OK: owner/admin privacy, real session/CSRF/origin checks, 5000 Unicode characters, MIME bytes and 3-image limit, revision-bound approval/payment, production membership, one-time 12700 HUF, checkout/poll races, spoof rejection, Budapest quota/month rollovers, explicit publication, duplicate/refund ledger, sandbox and invoice separation. No real payment or email.');
+});
+
+test('Free launch: exact Budapest cutoff, audited free publication and preserved financial history',{timeout:120000},async t=>{
+  const cutoff='2027-03-31T22:00:00.000Z',lastFree='2027-03-31T21:59:59.999Z';
+  const f=await createFixture({at:lastFree});t.after(()=>f.close());
+  const row=async id=>(await f.db.query('SELECT * FROM provider_publications WHERE id=$1',[id])).rows[0];
+  const payment=async id=>(await f.db.query('SELECT * FROM provider_publication_payments WHERE id=$1',[id])).rows[0];
+  const draft=async(owner,fields={})=>publication(await owner.client.call('/api/provider/publications',{method:'POST',data:{...CONTENT,...fields}}));
+  const submit=async(owner,p)=>publication(await owner.client.call(pathFor(p.id)+'/submit',{method:'POST',data:{expected_revision:p.revision,rights_accepted:true}}));
+  const action=async(p,name,extra={})=>f.admin.call(adminPath(p.id)+'/action',{method:'POST',data:{action:name,expected_revision:p.revision,...extra}});
+  const approve=async(owner,p)=>publication(await action(await submit(owner,p),'approve'));
+  const count=async(table,id)=>(await f.db.query('SELECT count(*)::int AS n FROM '+table+(id?' WHERE publication_id=$1':''),id?[id]:[])).rows[0].n;
+  const refresh=async(owner,id)=>{await f.db.query("UPDATE provider_publication_payments SET checked_at='2000-01-01T00:00:00Z',check_claim_until=NULL WHERE id=$1",[id]);return f.service.refreshPayment(id,owner.id);};
+  // Persist synthetic pre-existing orders to exercise deployment with historical
+  // pending/unknown payments. Only the in-memory gateway is ever contacted.
+  async function historicalOrder(owner,p,{sent=false,uncertain=false}={}){
+    const stored=await row(p.id),id=crypto.randomUUID(),idempotency=crypto.randomUUID(),config=f.service._test.config;
+    const request=f.service._test.paymentRequest(id,p.id,owner.email);let response=null;
+    if(sent){if(uncertain)f.gateway.uncertain();try{response=await f.gateway.start(request,idempotency);}catch(error){assert.equal(error.code,'BARION_RESULT_UNCERTAIN');}}
+    const fingerprint=crypto.createHash('sha256').update(config.environment+'\0'+config.posKey+'\0'+config.payee).digest('hex');
+    await f.db.query(`INSERT INTO provider_publication_payments(id,publication_id,account_id,listing_id,revision,content_snapshot,environment,status,payment_request_id,idempotency_key,merchant_fingerprint,request_ciphertext,billing_ciphertext,terms_version,terms_snapshot,consents,consent_at,created_at,updated_at,next_attempt_at,start_attempts,barion_payment_id,gateway_url)
+      VALUES($1,$2,$3,$4,$5,$6,'production',$7,$1,$8,$9,$10,$11,'synthetic-historical-order','Synthetic historical order; no real charge.', '{}'::jsonb,$12,$12,$12,$12,$13,$14,$15)`,
+      [id,p.id,owner.id,owner.listing.id,p.revision,stored.approved_snapshot,sent?(uncertain?'uncertain':'pending'):'created',idempotency,fingerprint,f.service._test.seal(request),f.service._test.seal({...BILLING,billing_email:owner.email}),f.now(),sent?1:0,response?response.PaymentId.replace(/-/g,'').toLowerCase():null,response?.GatewayUrl||null]);
+    await f.db.query("UPDATE provider_publications SET status='payment_pending',current_payment_id=$2 WHERE id=$1",[p.id,id]);
+    return payment(id);
+  }
+  let freePublished;
+
+  await t.test('SQL uses the exclusive DST cutoff, preserves end-2028 grants and never renews grandfathering',async()=>{
+    const fresh=await f.seedAccount('launch-sql-new',{membership:'none'}),legacy=await f.seedAccount('launch-sql-legacy'),paid=await f.seedAccount('launch-sql-paid',{membership:'paid'}),sandbox=await f.seedAccount('launch-sql-sandbox',{membership:'sandbox'}),disabled=await f.seedAccount('launch-sql-disabled',{membership:'none',disabled:true});
+    await f.db.query("UPDATE provider_listing_entitlements SET free_until='2028-12-31T23:00:00Z' WHERE listing_id=$1",[legacy.listing.id]);
+    const entitled=async(id,at)=>(await f.db.query('SELECT mental_listing_entitled_at($1,$2) AS active',[id,at])).rows[0].active;
+    for(const id of [fresh.listing.id,sandbox.listing.id]){assert.equal(await entitled(id,lastFree),true);assert.equal(await entitled(id,cutoff),false);}
+    assert.equal(await entitled(disabled.listing.id,lastFree),false);assert.equal(await entitled(fresh.listing.id,null),false);assert.equal(await entitled(999999999,lastFree),false);
+    assert.equal(await entitled(paid.listing.id,cutoff),true);
+    assert.equal(await entitled(legacy.listing.id,cutoff),true);assert.equal(await entitled(legacy.listing.id,'2028-12-31T22:59:59.999Z'),true);assert.equal(await entitled(legacy.listing.id,'2028-12-31T23:00:00Z'),false);
+    await f.db.query("UPDATE directory_listings SET kind='organization' WHERE id=$1",[fresh.listing.id]);assert.equal(await entitled(fresh.listing.id,lastFree),true);assert.equal(await entitled(fresh.listing.id,cutoff),false);
+    await f.db.query("UPDATE directory_listings SET kind='event' WHERE id=$1",[fresh.listing.id]);assert.equal(await entitled(fresh.listing.id,cutoff),true);
+    const legacyCount=await count('provider_listing_entitlements');
+    await f.db.query("UPDATE provider_subscriptions SET auto_renew=true,status='active',consent_at='2027-04-01T00:00:00Z',next_payment_at='2027-05-01T00:00:00Z' WHERE listing_id=$1",[paid.listing.id]);
+    await f.db.query(fs.readFileSync(path.join(f.root,'migrations/027_provider_free_launch.sql'),'utf8'));
+    assert.equal(await count('provider_listing_entitlements'),legacyCount);
+    assert.equal((await f.db.query('SELECT auto_renew FROM provider_subscriptions WHERE listing_id=$1',[paid.listing.id])).rows[0].auto_renew,true,'Replaying the migration never cancels a later, newly authorized subscription');
+    assert.equal((await f.db.query('SELECT free_until FROM provider_listing_entitlements WHERE listing_id=$1',[legacy.listing.id])).rows[0].free_until.toISOString(),'2028-12-31T23:00:00.000Z');
+    assert.equal((await f.db.query('SELECT mental_listing_entitled($1) AS active',[sandbox.listing.id])).rows[0].active,true,'Production wrapper uses the same active launch policy');
+    f.setNow(cutoff);assert.equal((await f.db.query('SELECT mental_listing_entitled($1) AS active',[sandbox.listing.id])).rows[0].active,false);f.setNow(lastFree);
+  });
+
+  await t.test('A new provider publishes for free without Barion credentials, payment rows or invoice tasks',async()=>{
+    f.setNow(lastFree);const owner=await f.seedAccount('launch-free-owner',{membership:'none'}),legacy=await f.seedAccount('launch-effective-legacy');
+    await f.db.query("UPDATE provider_listing_entitlements SET free_until='2028-12-31T23:00:00Z' WHERE listing_id=$1",[legacy.listing.id]);
+    const overview=status(await owner.client.call('/api/provider/publications'),200);assert.equal(overview.offer.active,true);assert.equal(overview.offer.free_until,cutoff);assert.equal(overview.membership.reason,'launch_free');assert.equal(overview.membership.active,true);assert.equal(overview.membership.free_until,cutoff);
+    assert.equal((await f.service.getOverview(legacy.id)).membership.free_until,'2028-12-31T23:00:00.000Z');
+    let p=await draft(owner);p=publication(await owner.client.call(pathFor(p.id)+'/images',{method:'POST',form:uploadForm(p.revision)}));
+    const privateBytes=await count('provider_publication_images',p.id);assert.equal(privateBytes,1);
+    p=await approve(owner,p);assert.equal(p.is_free,true);assert.equal(p.free_grant,null);assert.equal(p.can_publish,true);assert.equal(p.can_checkout,false);assert.equal((await row(p.id)).free_granted_at,null);
+    const calls=f.gateway.calls.length,ready=f.service._test.config.ready;f.service._test.config.ready=false;
+    try{
+      const forbidden=await owner.client.call(pathFor(p.id)+'/checkout',{method:'POST',data:{...BILLING,expected_revision:p.revision}});assert.equal(forbidden.status,409);assert.equal(forbidden.body.code,'FREE_LAUNCH_ACTIVE');assert.equal(forbidden.body.offer.active,true);
+      const summary=status(await owner.client.call(pathFor(p.id)+'/payment-summary'),200);assert.equal(summary.offer.active,true);assert.equal(summary.publication.is_free,true);assert.equal(summary.publication.can_checkout,false);assert(!('title' in summary.publication));assert.deepEqual(summary.payments,[]);
+      const unauthorized=await owner.client.call(adminPath(p.id)+'/action',{method:'POST',data:{action:'publish',expected_revision:p.revision}});assert.equal(unauthorized.status,401);
+      const results=await Promise.all([action(p,'publish'),action(p,'publish')]);assert(results.every(result=>result.status===200),JSON.stringify(results));p=publication(results[0]);
+    }finally{f.service._test.config.ready=ready;}
+    const stored=await row(p.id);assert.equal(stored.status,'published');assert.equal(stored.paid_at,null);assert.equal(stored.paid_revision,null);assert.equal(stored.free_grant_revision,p.revision);assert.equal(stored.free_granted_at.toISOString(),lastFree);assert.equal(stored.free_granted_by,'publication-admin@example.test');assert.equal(stored.free_grant_reason,'launch_2027q1');
+    assert.equal(p.free_grant.revision,p.revision);assert.equal(p.free_grant.free_until,cutoff);assert.equal(p.is_free,true);assert.equal(await count('provider_publication_payments',p.id),0);assert.equal(await count('provider_publication_invoices'),0);assert.equal(f.gateway.calls.length,calls);
+    assert.equal((await f.db.query("SELECT count(*)::int AS n FROM provider_publication_events WHERE publication_id=$1 AND event_type='free_publication_granted'",[p.id])).rows[0].n,1);
+    const article=(await f.db.query('SELECT * FROM articles WHERE id=$1',[stored.article_id])).rows[0];assert.equal(article.publication_origin,'provider_publication');assert.equal(article.publication_funding,'free_launch');
+    const image=(await f.db.query('SELECT * FROM provider_publication_images WHERE publication_id=$1',[p.id])).rows[0];assert.equal(image.data,null);status(await f.client().call('/media/'+image.media_id,{raw:true}),200);status(await f.client().call(p.article_url),200);
+    const admin=status(await f.admin.call('/api/admin/provider-publications'),200);assert.equal(admin.offer.active,true);assert(admin.items.some(item=>item.id===p.id&&item.free_grant));
+    freePublished={owner,p,stored};
+  });
+
+  await t.test('Free publications still consume the two monthly reservations and cannot recycle a hidden slot',async()=>{
+    f.setNow('2027-03-20T12:00:00Z');const owner=await f.seedAccount('launch-quota',{membership:'none'}),drafts=await Promise.all([draft(owner),draft(owner),draft(owner)]);
+    const submitted=await Promise.all(drafts.map(p=>owner.client.call(pathFor(p.id)+'/submit',{method:'POST',data:{expected_revision:p.revision,rights_accepted:true}})));assert.equal(submitted.filter(r=>r.status===200).length,2);assert.equal(submitted.find(r=>r.status===409).body.code,'PUBLICATION_QUOTA_FULL');
+    const accepted=[];for(const result of submitted.filter(r=>r.status===200))accepted.push(publication(await action(publication(result),'approve')));
+    const results=await Promise.all(accepted.map(p=>action(p,'publish')));assert(results.every(r=>r.status===200));const one=publication(results[0]);
+    const remaining=drafts.find(p=>!accepted.some(a=>a.id===p.id));publication(await action(one,'unpublish',{reason:'Tesztelt ingyenes cikk elrejtése.'}));
+    const blocked=await owner.client.call(pathFor(remaining.id)+'/submit',{method:'POST',data:{expected_revision:remaining.revision,rights_accepted:true}});assert.equal(blocked.status,409);assert.equal(blocked.body.code,'PUBLICATION_QUOTA_FULL');
+    const q=(await f.service.getOverview(owner.id)).quota;assert.equal(q.published,2);assert.equal(q.remaining,0);assert.equal((await f.db.query('SELECT count(*)::int AS n FROM provider_publication_payments WHERE account_id=$1',[owner.id])).rows[0].n,0);
+  });
+
+  await t.test('Approval alone grants nothing after midnight; the unchanged paid workflow then applies',async()=>{
+    f.setNow(lastFree);const owner=await f.seedAccount('launch-unfulfilled'),approved=await approve(owner,await draft(owner));assert.equal(approved.free_grant,null);
+    f.setNow(cutoff);const detail=status(await owner.client.call(pathFor(approved.id)),200);assert.equal(detail.offer.active,false);assert.equal(detail.publication.is_free,false);assert.equal(detail.publication.can_checkout,true);
+    const forbidden=await action(approved,'publish');assert.equal(forbidden.status,402);assert.equal((await row(approved.id)).free_granted_at,null);assert.equal((await row(approved.id)).article_id,null);
+    const order=status(await owner.client.call(pathFor(approved.id)+'/checkout',{method:'POST',data:{...BILLING,expected_revision:approved.revision}}),200);assert.equal(order.offer.active,false);const stored=await payment(order.payment.id);f.gateway.succeed(stored.barion_payment_id);await refresh(owner,stored.id);
+    const fulfilled=publication(await action(await row(approved.id),'publish'));assert.equal(fulfilled.is_free,false);assert.equal(fulfilled.free_grant,null);
+    const article=(await f.db.query('SELECT publication_funding FROM articles WHERE id=$1',[(await row(approved.id)).article_id])).rows[0];assert.equal(article.publication_funding,'paid');assert.equal((await f.db.query('SELECT count(*)::int AS n FROM provider_publication_invoices WHERE payment_id=$1',[stored.id])).rows[0].n,1);
+  });
+
+  await t.test('A fulfilled free revision can be hidden and republished after expiry without billing or a new quota entry',async()=>{
+    f.setNow('2027-04-01T10:00:00Z');const {owner,p,stored}=freePublished;assert.equal((await f.service.getOverview(owner.id)).membership.active,false);
+    const hidden=publication(await action(p,'unpublish',{reason:'Ideiglenes szerkesztőségi elrejtés.'}));assert.equal(hidden.can_republish,true);assert.equal(hidden.is_free,true);const calls=f.gateway.calls.length;
+    const returned=publication(await action(hidden,'republish')),current=await row(returned.id);assert.equal(current.article_id,stored.article_id);assert.equal(current.published_at.toISOString(),stored.published_at.toISOString());assert.equal(current.free_granted_at.toISOString(),stored.free_granted_at.toISOString());assert.equal(current.free_grant_revision,stored.revision);assert.equal(f.gateway.calls.length,calls);assert.equal(await count('provider_publication_payments',p.id),0);assert.equal((await f.service.getOverview(owner.id)).quota.published,0,'Republishing does not consume a new April appearance');
+    const fresh=await draft(owner);const denied=await owner.client.call(pathFor(fresh.id)+'/submit',{method:'POST',data:{expected_revision:fresh.revision,rights_accepted:true}});assert.equal(denied.status,403);assert.equal(denied.body.code,'MEMBERSHIP_REQUIRED');
+    const again=publication(await action(returned,'unpublish',{reason:'Fiókállapot ellenőrzéséhez elrejtve.'}));await f.db.query('UPDATE provider_accounts SET disabled_at=now() WHERE id=$1',[owner.id]);const disabled=await action(again,'republish');assert.equal(disabled.status,409);assert.equal(disabled.body.code,'PROVIDER_UNAVAILABLE');assert.equal((await row(p.id)).free_grant_revision,p.revision);
+  });
+
+  await t.test('A free grant never replaces a pending debit, an uncertain request, a paid order or a refund',async()=>{
+    f.setNow('2027-03-10T12:00:00Z');const owner=await f.seedAccount('launch-historical',{membership:'none'}),p=await approve(owner,await draft(owner)),pending=await historicalOrder(owner,p,{sent:true});const calls=f.gateway.calls.length;
+    await f.service._test.startPayment(pending.id);assert.equal(f.gateway.calls.length,calls);assert.equal((await action(await row(p.id),'publish')).status,402);assert.equal((await row(p.id)).free_grant_revision,null);
+    f.gateway.succeed(pending.barion_payment_id);await refresh(owner,pending.id);assert.equal((await row(p.id)).status,'paid');assert.equal((await payment(pending.id)).status,'succeeded');const published=publication(await action(await row(p.id),'publish'));assert.equal(published.is_free,false);assert.equal(published.free_grant,null);
+    f.gateway.refund(pending.barion_payment_id);await refresh(owner,pending.id);assert.equal((await row(p.id)).status,'refunded');assert.equal((await payment(pending.id)).status,'refunded');assert.equal((await action(await row(p.id),'republish')).status,402);assert.equal((await row(p.id)).free_grant_revision,null);assert.equal((await f.db.query('SELECT status FROM provider_publication_invoices WHERE payment_id=$1',[pending.id])).rows[0].status,'credit_required');
+    const uncertainOwner=await f.seedAccount('launch-uncertain',{membership:'none'}),uncertainDraft=await approve(uncertainOwner,await draft(uncertainOwner)),uncertain=await historicalOrder(uncertainOwner,uncertainDraft,{sent:true,uncertain:true}),before=f.gateway.calls.length;
+    await f.service._test.startPayment(uncertain.id);await f.service._test.startPayment(uncertain.id);assert.equal(f.gateway.calls.length,before);assert.equal((await payment(uncertain.id)).status,'manual_review');assert.equal((await payment(uncertain.id)).error_code,'LAUNCH_FREE_PAYMENT_REVIEW');assert.equal((await row(uncertainDraft.id)).status,'payment_pending');assert.equal((await action(await row(uncertainDraft.id),'publish')).status,402);
+    const unsentOwner=await f.seedAccount('launch-unsent',{membership:'none'}),unsentDraft=await approve(unsentOwner,await draft(unsentOwner)),unsent=await historicalOrder(unsentOwner,unsentDraft);const ready=f.service._test.config.ready;f.service._test.config.ready=false;
+    try{await f.service._test.startPayment(unsent.id);}finally{f.service._test.config.ready=ready;}
+    assert.equal((await payment(unsent.id)).status,'cancelled');assert.equal((await payment(unsent.id)).start_attempts,0);assert.equal((await payment(unsent.id)).error_code,'LAUNCH_FREE_PAYMENT_CANCELLED');assert.equal((await row(unsentDraft.id)).status,'approved');assert.equal(f.gateway.calls.length,before);
+    const free=publication(await action(await row(unsentDraft.id),'publish'));assert.equal(free.is_free,true);assert.equal(free.payments[0].status,'cancelled','The cancelled, never-sent audit record is retained');assert.equal((await f.db.query('SELECT count(*)::int AS n FROM provider_publication_invoices WHERE payment_id=$1',[unsent.id])).rows[0].n,0);
+  });
+
+  await t.test('A worker first waking in April cancels an unsent old order and never replays an unknown old debit',async()=>{
+    f.setNow('2027-03-01T10:00:00Z');const owner=await f.seedAccount('launch-offline-old'),draftOld=await approve(owner,await draft(owner)),unsent=await historicalOrder(owner,draftOld);
+    const unknownOwner=await f.seedAccount('launch-offline-unknown'),unknownDraft=await approve(unknownOwner,await draft(unknownOwner)),unknown=await historicalOrder(unknownOwner,unknownDraft,{sent:true,uncertain:true}),calls=f.gateway.calls.length;
+    f.setNow('2027-04-05T10:00:00Z');await f.service.runWorker();
+    assert.equal(f.gateway.calls.length,calls,'Expiry itself must not create or replay any debit');assert.equal((await payment(unsent.id)).status,'cancelled');assert.equal((await payment(unsent.id)).start_attempts,0);assert.equal((await row(draftOld.id)).status,'approved');assert.equal((await payment(unknown.id)).status,'manual_review');assert.equal((await row(unknownDraft.id)).status,'payment_pending');
+    const fresh=status(await owner.client.call(pathFor(draftOld.id)+'/checkout',{method:'POST',data:{...BILLING,expected_revision:draftOld.revision}}),200);assert.notEqual(fresh.payment.id,unsent.id);assert.equal(fresh.payment.status,'pending');assert.equal(f.gateway.calls.length,calls+1);assert((await payment(fresh.payment.id)).consent_at>=new Date(cutoff));assert.equal((await payment(unsent.id)).status,'cancelled');
+  });
+
+  await t.test('Free publication still requires approval, a valid owner and unchanged approved content',async()=>{
+    f.setNow('2027-03-15T12:00:00Z');const owner=await f.seedAccount('launch-review',{membership:'none'}),p=await draft(owner);assert.equal((await action(p,'publish')).status,402);
+    const approved=await approve(owner,p);await f.db.query('UPDATE provider_publications SET body=body||$2 WHERE id=$1',[approved.id,' Jóváhagyás után idegenül módosított szöveg.']);const mismatch=await action(approved,'publish');assert.equal(mismatch.status,409);assert.equal(mismatch.body.code,'APPROVAL_MISMATCH');assert.equal((await row(p.id)).free_grant_revision,null);
+    const rejected=await f.seedAccount('launch-rejected',{membership:'none',listingStatus:'rejected'}),unapproved=await f.seedAccount('launch-unapproved',{membership:'none',approved:false});for(const author of [rejected,unapproved]){assert.equal((await f.service.getOverview(author.id)).membership.active,false);const draftOnly=await draft(author);assert.equal((await author.client.call(pathFor(draftOnly.id)+'/submit',{method:'POST',data:{expected_revision:draftOnly.revision,rights_accepted:true}})).status,403);}
+    assert.equal(f.mailAttempts,0);
+  });
 });

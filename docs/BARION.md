@@ -1,5 +1,13 @@
 # MENTÁL.hu szolgáltatói előfizetés és Barion
 
+## Díjmentes induló időszak 2027. március 31-ig
+
+Az adatlapos és a szakértői cikkes megjelenés **2027. március 31. magyar idő szerinti végéig minden szolgáltatónak díjmentes**. A kizáró felső határ `2027-03-31T22:00:00.000Z`, azaz 2027. április 1. 00:00 Europe/Budapest. A korábbi adatlapok már megadott, 2028 végéig tartó díjmentessége megmarad; az általános ajánlat nem hosszabbítja meg az új adatlapokat 2028-ig.
+
+A díjmentes időszakban nincs új Barion-fizetés, újrapróbált fizetésindítás vagy automatikus havi terhelés. A korábbi megújítások leállnak, a fizetési előzmények megmaradnak, az esetleg már elküldött fizetések állapota továbbra is egyeztethető. Az ajánlat végén nincs automatikus díjfizetés: a szolgáltató külön előfizetést indít. A jóváhagyott és hiánytalan új adatlap fizetés nélkül tehető közzé, az új cikkhez pedig külön admin-közzététel szükséges.
+
+Az alábbi rendes díjak az ajánlat lejárta utáni, fizetős megrendelésekre vonatkoznak.
+
 A tagság külön díjas szakértői cikkmegjelenéssel bővült: nettó **10 000 Ft + áfa, bruttó 12 700 Ft / cikk**, havi legfeljebb két megjelenés. A beküldés, szerkesztőségi jóváhagyás, egyszeri fizetés és közzététel részletes működése a [szakembercikkek dokumentációjában](PROVIDER_PUBLICATIONS.md) található. Az eseti cikkfizetéshez a `BARION_RECURRING_ENABLED` kapcsoló nem szükséges; a többi kereskedői és fizetési beállítás ugyanúgy kötelező. A havi tagsághoz továbbra is szükséges az ismétlődő fizetés engedélyezése.
 
 ## Üzleti működés

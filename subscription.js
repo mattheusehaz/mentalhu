@@ -1,6 +1,15 @@
 /* Subscription state comes only from authenticated server-side Barion verification. */
 (() => {
   'use strict';
+  function subscriptionPresentation(data={}){
+    data=data||{};
+    const entitlement=data.entitlement||{},launch=data.offer?.active===true;
+    const free=entitlement.active===true&&['legacy_free','launch_free'].includes(entitlement.reason);
+    const pending=(Array.isArray(data.payments)?data.payments:[]).some(payment=>['created','starting','pending','uncertain','manual_review'].includes(payment.status));
+    return {launch,free,legacy:free&&entitlement.reason==='legacy_free',canCheckout:!launch&&!free&&data.can_checkout===true&&data.ready===true&&!pending};
+  }
+  if(typeof module==='object'&&module.exports)module.exports={subscriptionPresentation};
+  if(typeof document==='undefined')return;
   const root=document.querySelector('[data-subscription-page="account"]');
   if(!root)return;
   const $=id=>document.getElementById(id);
@@ -52,7 +61,8 @@
   function render(data) {
     state.data=data;
     const entitlement=data.entitlement||{},subscription=data.subscription||{},listing=data.listing||{},payments=Array.isArray(data.payments)?data.payments:[];
-    const free=Boolean(entitlement.active&&entitlement.free_until&&new Date(entitlement.free_until)>new Date());
+    const {free,launch,legacy,canCheckout}=subscriptionPresentation(data);
+    const freeEnd=entitlement.free_until&&Number.isFinite(new Date(entitlement.free_until).getTime())?new Intl.DateTimeFormat('hu-HU',{timeZone:'Europe/Budapest',year:'numeric',month:'long',day:'numeric'}).format(new Date(new Date(entitlement.free_until).getTime()-1)):'';
     const active=entitlement.active===true;
     const paidUntil=entitlement.paid_until||subscription.paid_until||subscription.period_end;
     const hasPaidPeriod=Boolean(paidUntil&&new Date(paidUntil)>new Date());
@@ -62,27 +72,35 @@
     $('subscriptionListingName').textContent=listing.name||'Még nincs szolgáltatói adatlapod.';
     $('subscriptionStatusTitle').textContent=free?'Díjmentes megjelenés':active?(subscription.auto_renew?'Aktív havi előfizetés':'Kifizetett megjelenési időszak'):statusLabels[subscription.status]||'Előfizetés szükséges';
     let description=data.message||'';
-    if(free)description='Ehhez az adatlaphoz 2028. december 31-ig nem kapcsolódik előfizetési díj.';
+    if(free)description=(legacy?'A korábbi adatlapod díjmentessége megmarad. ':'')+'Ehhez az adatlaphoz '+freeEnd+' napjának végéig nem kapcsolódik megjelenési díj. Bankkártyát nem kell megadnod.';
     else if(active&&subscription.auto_renew)description='A megjelenési jogosultságod aktív. A következő hónap díja a megadott időpontban automatikusan megújul.';
     else if(active&&!subscription.auto_renew)description='A kifizetett időszak végéig megmarad a megjelenési jogosultságod. Automatikus új terhelést nem indítunk.';
     else if(!description)description='A nyilvános megjelenéshez elfogadott adatlap és érvényes előfizetés vagy díjmentesség szükséges.';
     $('subscriptionStatusDescription').textContent=description;
     const facts=[];
-    if(free)facts.push(['Díjmentesség vége','2028. december 31., 23:59 (magyarországi idő)']);
+    if(free)facts.push(['Díjmentesség vége',freeEnd+' napjának vége (magyarországi idő)']);
     if(subscription.period_start)facts.push(['Aktuális időszak kezdete',date(subscription.period_start)]);
     if(paidUntil&&!free)facts.push(['Kifizetett időszak vége',date(paidUntil)]);
-    if(subscription.auto_renew&&subscription.next_payment_at)facts.push(['Következő terhelés',date(subscription.next_payment_at)+' · '+money(data.plan?.gross??6350)]);
+    if(subscription.auto_renew&&subscription.next_payment_at&&!launch)facts.push(['Következő terhelés',date(subscription.next_payment_at)+' · '+money(data.plan?.gross??6350)]);
+    if(launch)facts.push(['Fizetés','A díjmentes időszakban nem indítunk új terhelést. A fizetős folytatáshoz külön aktiválás szükséges.']);
     if(subscription.cancelled_at)facts.push(['Megújulás lemondva',date(subscription.cancelled_at)]);
     if(data.environment==='sandbox')facts.push(['Fizetési környezet','Tesztfizetés; nem aktivál nyilvános megjelenést.']);
     $('subscriptionDates').innerHTML=facts.map(([name,value])=>'<div><dt>'+esc(name)+'</dt><dd>'+esc(value)+'</dd></div>').join('');
-    $('subscriptionFree').hidden=!free;
-    const canCheckout=data.can_checkout===true&&data.ready===true&&!pending;
+    $('subscriptionLaunch').hidden=!launch;
+    $('subscriptionFree').hidden=!free||(launch&&!legacy);
+    $('subscriptionFreeTitle').textContent=legacy?'A korábbi adatlapod díjmentessége megmarad':'Díjmentes megjelenés';
+    $('subscriptionFreeText').textContent='Ez az adatlap '+freeEnd+' napjának végéig díjmentes. Ehhez nem kell bankkártyát megadnod vagy előfizetést indítanod.';
+    $('subscriptionPlanIntro').textContent=launch?'Díjmentes bevezető időszak':'Egy adatlap, havi díj';
+    $('subscriptionPlanPrice').innerHTML=launch?'0 <span>Ft</span>':'5 000 <span>Ft + áfa / hó</span>';
+    $('subscriptionPlanGross').textContent=launch?'2027. március 31. napjának végéig':'Bruttó 6 350 Ft / hó';
+    $('subscriptionPlanLater').hidden=!launch;
     $('subscriptionCheckout').hidden=!canCheckout;
+    $('subscriptionCheckoutForm').querySelectorAll('fieldset').forEach(field=>field.disabled=!canCheckout);
     $('subscriptionPay').disabled=!canCheckout||state.mutation||!state.csrf;
     $('subscriptionPreparation').hidden=free||canCheckout||Boolean(pending)||active;
     if(!$('subscriptionPreparation').hidden){
-      $('subscriptionPreparationTitle').textContent=!listing.id?'Készítsd el a szolgáltatói adatlapodat':!data.ready?'Az online előfizetés még nem indítható':'Az adatlap előkészítése szükséges';
-      $('subscriptionPreparationText').textContent=data.message||(!listing.id?'A fiókodban indítsd el és töltsd ki szakmai adatlapodat, majd küldd be ellenőrzésre. Csak az elfogadott adatlap után kell fizetned.':!data.ready?'A megjelenés megrendelése jelenleg előkészítés alatt áll. Az adatlapodat addig is kitöltheted és beküldheted ellenőrzésre.':'Ellenőrizd, hogy az adatlapod hiánytalan-e, és a jelentkezésedet elfogadta-e a szerkesztőség.');
+      $('subscriptionPreparationTitle').textContent=!listing.id?'Készítsd el a szolgáltatói adatlapodat':launch?'Készítsd elő a díjmentes megjelenésedet':!data.ready?'Az online előfizetés még nem indítható':'Az adatlap előkészítése szükséges';
+      $('subscriptionPreparationText').textContent=launch?'A saját fiókodban töltsd ki és küldd be szakmai adatlapodat ellenőrzésre. Az elfogadott, hiánytalan adatlap 2027. március 31. napjának végéig bankkártya és fizetés nélkül megjelentethető.':data.message||(!listing.id?'A fiókodban indítsd el és töltsd ki szakmai adatlapodat, majd küldd be ellenőrzésre. Csak az elfogadott adatlap után rendelhető meg a fizetős megjelenés.':!data.ready?'A megjelenés megrendelése jelenleg előkészítés alatt áll. Az adatlapodat addig is kitöltheted és beküldheted ellenőrzésre.':'Ellenőrizd, hogy az adatlapod hiánytalan-e, és a jelentkezésedet elfogadta-e a szerkesztőség.');
     }
     $('subscriptionOrderListing').textContent=listing.name||'';
     const preview=data.checkout_preview||{};
@@ -101,7 +119,7 @@
     $('subscriptionPending').hidden=!pending;
     if(pending){
       $('subscriptionPendingText').textContent=pending.status==='manual_review'?'A fizetés egyeztetést igényel. Kérjük, keresd az ügyfélszolgálatot az Impresszumban megadott elérhetőségen, a fizetési azonosítóval. Újabb terhelés helyett először ezt ellenőrizzük.':pending.status==='uncertain'?'A fizetési szolgáltató válasza még nem egyértelmű. Ellenőrizzük a tranzakciót; ez idő alatt ne indíts újabb fizetést.':'A fizetés folyamatban van, vagy a Barion végleges visszaigazolására várunk.';
-      const url=gatewayUrl(pending.gateway_url||data.gateway_url);
+      const url=launch||free?null:gatewayUrl(pending.gateway_url||data.gateway_url);
       $('subscriptionResume').hidden=!url||pending.status==='manual_review'||pending.status==='uncertain';
       if(url)$('subscriptionResume').href=url;else $('subscriptionResume').removeAttribute('href');
     }
@@ -146,7 +164,7 @@
   $('subscriptionCheckoutForm').addEventListener('submit',async event=>{
     event.preventDefault();
     const form=event.currentTarget;
-    if(state.mutation||!state.data?.can_checkout||!state.data?.ready)return;
+    if(state.mutation||!subscriptionPresentation(state.data).canCheckout)return;
     if(!form.reportValidity())return;
     const body={};
     for(const key of ['billing_name','billing_tax_number','billing_postal_code','billing_city','billing_address','billing_country'])body[key]=form.elements[key].value.trim();
@@ -165,7 +183,7 @@
       else try{render(await api('/api/provider/subscription'));}catch{}
     }finally{
       state.mutation=false;form.setAttribute('aria-busy','false');
-      $('subscriptionPay').disabled=!state.data?.can_checkout||!state.data?.ready||Boolean(state.pendingId);
+      $('subscriptionPay').disabled=!subscriptionPresentation(state.data).canCheckout||Boolean(state.pendingId);
       if(state.pendingId)schedulePoll();
     }
   });

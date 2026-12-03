@@ -4,6 +4,7 @@
  const main=document.querySelector('[data-provider-page]');
  if(!main)return;
  const mode=main.dataset.providerPage;
+ const launchFree=main.dataset.freeLaunchActive==='true'&&new Date(main.dataset.freeLaunchUntil)>new Date();
  const byId=id=>document.getElementById(id);
  const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
  const fields=['name','kind','short_description','description','city','county','address','website_url','booking_url','email','phone','qualifications','specialties','languages','price_info'];
@@ -154,7 +155,7 @@
   byId('providerPublicationsCard').hidden=!hasProfile;byId('providerPublicationsLink').hidden=!hasProfile;
   byId('providerSubscriptionCard').hidden=!hasProfile;byId('providerSubscriptionCardLink').hidden=!hasProfile;
   byId('readerProviderTitle').textContent=hasProfile?'Szolgáltatói adatlapod':'Szolgáltatóként is csatlakoznál?';
-  byId('providerUpgradeIntro').textContent=hasProfile?'Szerkeszd a szakmai bemutatkozásodat és az elérhetőségeidet, vagy kezeld a megkereséseidet.':'Hozd létre a szakmai adatlapodat ebben a fiókban, töltsd ki a bemutatkozásodat, és küldd be ellenőrzésre. A nyilvános megjelenéshez jóváhagyás és az új adatlapoknál havi 5 000 Ft + áfa előfizetés szükséges.';
+  byId('providerUpgradeIntro').textContent=hasProfile?'Szerkeszd a szakmai bemutatkozásodat és az elérhetőségeidet, vagy kezeld a megkereséseidet.':'Hozd létre a szakmai adatlapodat ebben a fiókban, töltsd ki a bemutatkozásodat, és küldd be ellenőrzésre. '+(launchFree?'2027. március 31-ig az adatlapos és a cikkes megjelenés is díjmentes, bankkártyát nem kell megadnod.':'A nyilvános megjelenéshez jóváhagyás és az új adatlapoknál havi 5 000 Ft + áfa előfizetés szükséges.');
   byId('readerDashboard').hidden=hasProfile&&showProfessional;
   byId('providerProfileWorkspace').hidden=!(hasProfile&&showProfessional);
   if(hasProfile){
@@ -175,7 +176,7 @@
    const until=entitlement.paid_until||subscription.paid_until||subscription.period_end;
    const date=value=>value&&Number.isFinite(new Date(value).getTime())?new Intl.DateTimeFormat('hu-HU',{timeZone:'Europe/Budapest',year:'numeric',month:'long',day:'numeric'}).format(new Date(value)):'';
    const free=entitlement.active&&entitlement.free_until&&new Date(entitlement.free_until)>new Date();
-   byId('providerSubscriptionSummary').textContent=free?'Az adatlapod 2028. december 31-ig díjmentes. Bankkártyát nem kell megadnod.':entitlement.active?(subscription.auto_renew?'Aktív előfizetés, bruttó 6 350 Ft / hó. Következő terhelés: '+date(subscription.next_payment_at)+'.':'A megjelenésed '+date(until)+' időpontig kifizetett. Automatikus megújulás nincs.'):(result.message||'Az új szolgáltatói megjelenés díja havi 5 000 Ft + áfa, bruttó 6 350 Ft. Elfogadott adatlapodhoz itt indíthatsz előfizetést.');
+   byId('providerSubscriptionSummary').textContent=free?'Az adatlapod '+date(new Date(new Date(entitlement.free_until).getTime()-1))+' napjának végéig díjmentes. Bankkártyát nem kell megadnod.':entitlement.active?(subscription.auto_renew?'Aktív előfizetés, bruttó 6 350 Ft / hó. Következő terhelés: '+date(subscription.next_payment_at)+'.':'A megjelenésed '+date(until)+' időpontig kifizetett. Automatikus megújulás nincs.'):(result.message||'Az új szolgáltatói megjelenés díja havi 5 000 Ft + áfa, bruttó 6 350 Ft. Elfogadott adatlapodhoz itt indíthatsz előfizetést.');
    if(accountResult.user.approved&&accountResult.listing?.id&&!entitlement.active){
     byId('providerApprovalStatus').textContent='A jelentkezésedet elfogadtuk. A nyilvános megjelenéshez előfizetés szükséges; az Előfizetésem kezelése oldalon tudod elindítani.';
     if(accountResult.listing.status==='published'){byId('providerProfileStatus').textContent='Megjelenés szünetel';byId('providerPublicLink').hidden=true;}

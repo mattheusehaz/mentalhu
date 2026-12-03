@@ -1,5 +1,15 @@
 # Szakembertagsághoz kapcsolódó cikkmegjelenés
 
+## Mindenkinek díjmentes 2027. március 31-ig
+
+A szakértői cikkmegjelenés az adatlapos megjelenéssel együtt **2027. március 31. magyar idő szerinti végéig minden jogosult szolgáltatónak díjmentes**. A havi két cikk, az 5 000 karakter és a legfeljebb három kép korlátja, a fiók és adatlap ellenőrzése, valamint a szerkesztői jóváhagyás továbbra is kötelező. Bankkártyát vagy számlázási adatot a díjmentes publikáláshoz nem kérünk.
+
+A szerző beküldi a kéziratot, az admin elfogadja az adott változatot, majd külön közzéteszi. A díjmentes megjelenési jogosultság csak az első tényleges közzétételkor rögzül az elfogadott változathoz; nem készül szintetikus fizetés vagy nullás számla. A nyilvános jelölés ilyenkor „Szakértői megjelenés”, és a cikk közli, hogy a díjmentes induló időszakban jelent meg.
+
+A kizáró határ `2027-03-31T22:00:00.000Z` (április 1. 00:00 Europe/Budapest). A határig csupán elfogadott, de még meg nem jelent kézirat később már a rendes fizetős folyamat szerint jelenhet meg. A már díjmentesen megjelent cikk megmarad, és elrejtés utáni visszaállítása nem új fizetős megrendelés. Utólagos terhelés vagy automatikus előfizetés nem keletkezik. A korábbi szolgáltatói adatlapok 2028 végéig szóló díjmentessége az adatlapra vonatkozik; a cikkek általános díjmentes időszakát nem hosszabbítja meg.
+
+Az alábbi díjas folyamat az ajánlat lejárta utáni új megjelenésekre és a már meglévő fizetési előzményekre vonatkozik.
+
 ## Díj és jogosultság
 
 A szakember vagy szervezet a tagsági havidíjon felül, külön eseti megrendeléssel publikálhat. A normál referenciaár 30 000 Ft + 27% áfa (38 100 Ft bruttó), a tagsági ár 10 000 Ft + 2 700 Ft áfa (12 700 Ft bruttó) cikkenként. Normáláras vásárlási folyamat nincs: ez a funkció az aktív tagok kedvezménye.

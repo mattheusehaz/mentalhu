@@ -10,6 +10,7 @@ const {Pool}=require('pg');
 const {createProviderAccountService,hash}=require('../lib/provider-accounts.cjs');
 const {createProviderProfileService}=require('../lib/provider-profiles.cjs');
 const {createProviderSubscriptionService,PLAN}=require('../lib/provider-subscriptions.cjs');
+const {FREE_LAUNCH_UNTIL}=require('../lib/provider-promotions.cjs');
 const {barionConfig,normalizeId}=require('../lib/barion.cjs');
 const connectionString=process.env.TEST_DATABASE_URL;
 assert(connectionString,'TEST_DATABASE_URL must point to disposable local PostgreSQL');
@@ -17,26 +18,28 @@ const dburl=new URL(connectionString);assert(['localhost','127.0.0.1','[::1]'].i
 const billing={billing_name:'Teszt Szolgáltató Kft.',billing_tax_number:'12345678-2-42',billing_postal_code:'1162',billing_city:'Budapest',billing_address:'Teszt utca 1.',billing_country:'HU',terms_accepted:true,privacy_accepted:true,recurring_accepted:true,service_start_accepted:true};
 const profile={name:'Teszt szakértő',short_description:'Személyes és online konzultáció.',description:'Izolált tesztben használt teljes szolgáltatói adatlap, valós ügyfél nélkül.',city:'Budapest',category_slugs:['pszichologusok']};
 const baseEnv={NODE_ENV:'test',BARION_ENVIRONMENT:'production',BARION_POS_KEY:crypto.randomUUID(),BARION_PAYEE_EMAIL:'payee@example.test',BARION_PAYMENTS_ENABLED:'1',BARION_RECURRING_ENABLED:'1',BARION_PIXEL_ID:'BP-1234567890-01'};
-function fakeGateway(env=baseEnv){
+function fakeGateway(env=baseEnv,clock=()=>new Date()){
  const config=barionConfig(env),byKey=new Map(),states=new Map(),calls=[];let uncertainty=0,stateCalls=0,mode='Prepared';
  const fake={config,calls,states,byKey,get stateCalls(){return stateCalls;},uncertain(n){uncertainty=n;},setMode(value){mode=value;},
   async start(request,key){calls.push({request:JSON.parse(JSON.stringify(request)),key});
    let record=byKey.get(key);
-   if(!record){const id=crypto.randomUUID();record={id,request};byKey.set(key,record);states.set(normalizeId(id),{PaymentId:id,PaymentRequestId:request.PaymentRequestId,Status:mode,PaymentType:'Immediate',FundingSource:'BankCard',TraceId:'0000 original trace  ',Total:6350,Currency:'HUF',CompletedAt:new Date().toISOString(),Transactions:[{TransactionId:crypto.randomUUID(),POSTransactionId:request.Transactions[0].POSTransactionId,Total:6350,Currency:'HUF',Status:'Succeeded',TransactionType:'CardPayment',Payee:{Email:config.payee}}]});}
+   if(!record){const id=crypto.randomUUID();record={id,request};byKey.set(key,record);states.set(normalizeId(id),{PaymentId:id,PaymentRequestId:request.PaymentRequestId,Status:mode,PaymentType:'Immediate',FundingSource:'BankCard',TraceId:'0000 original trace  ',Total:6350,Currency:'HUF',CompletedAt:clock().toISOString(),Transactions:[{TransactionId:crypto.randomUUID(),POSTransactionId:request.Transactions[0].POSTransactionId,Total:6350,Currency:'HUF',Status:'Succeeded',TransactionType:'CardPayment',Payee:{Email:config.payee}}]});}
    if(uncertainty>0){uncertainty--;throw Object.assign(new Error('uncertain'),{code:'BARION_RESULT_UNCERTAIN',uncertain:true});}
    return {PaymentId:record.id,Status:mode,GatewayUrl:'https://'+config.gatewayHost+'/Pay?Id='+record.id};
   },
   async state(id){stateCalls++;const s=states.get(normalizeId(id));if(!s)throw Error('Unknown fake payment');return structuredClone(s);},
-  succeed(id,patch={}){Object.assign(states.get(normalizeId(id)),{Status:'Succeeded',CompletedAt:new Date().toISOString(),...patch});}
+  succeed(id,patch={}){Object.assign(states.get(normalizeId(id)),{Status:'Succeeded',CompletedAt:clock().toISOString(),...patch});}
  };return fake;
 }
 
 test('PostgreSQL: grandfather snapshot, signed payment lifecycle, recurrence, races and isolation',async()=>{
- const schema='provider_billing_test_'+crypto.randomBytes(7).toString('hex'),admin=new Pool({connectionString,ssl:false}),db=new Pool({connectionString,ssl:false,options:'-c search_path='+schema});
- let server,accounts,service;const env={...baseEnv},gateway=fakeGateway(env),dbState={ready:true};
+ const schema='provider_billing_test_'+crypto.randomBytes(7).toString('hex'),admin=new Pool({connectionString,ssl:false}),db=new Pool({connectionString,ssl:false,options:'-c search_path='+schema+',pg_catalog'});
+ let clock=new Date('2027-04-02T10:00:00.000Z');const now=()=>new Date(clock);
+ let server,accounts,service;const env={...baseEnv},gateway=fakeGateway(env,now),dbState={ready:true};
  const sent=[],mailer={ready:async()=>false,send:async payload=>sent.push(payload),seal:JSON.stringify,unseal:JSON.parse};
  let origin;
  async function query(sql,args=[]){return db.query(sql,args);}
+ async function setNow(value){clock=new Date(value);await query('UPDATE subscription_test_clock SET current_at=$1',[clock]);}
  async function eligible(id){return (await query('SELECT mental_listing_entitled($1::bigint) AS value',[id])).rows[0].value;}
  async function payment(id){return (await query('SELECT * FROM provider_subscription_payments WHERE id=$1',[id])).rows[0];}
  async function sub(id){return (await query('SELECT * FROM provider_subscriptions WHERE id=$1',[id])).rows[0];}
@@ -56,6 +59,11 @@ test('PostgreSQL: grandfather snapshot, signed payment lifecycle, recurrence, ra
  }
  try{
   await admin.query('CREATE SCHEMA '+schema);
+  // Only this disposable schema shadows now(). SQL gates/defaults and the
+  // injected application clock therefore test the same Budapest boundary.
+  await query('CREATE TABLE subscription_test_clock(current_at timestamptz NOT NULL)');
+  await query('INSERT INTO subscription_test_clock VALUES($1)',[clock]);
+  await query('CREATE FUNCTION '+schema+'.now() RETURNS timestamptz LANGUAGE sql STABLE AS $$SELECT current_at FROM '+schema+'.subscription_test_clock LIMIT 1$$');
   for(const file of ['001_init.sql','002_directory.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','021_reader_accounts.sql'])await query(fs.readFileSync(path.join(__dirname,'../migrations',file),'utf8'));
   const legacy=(await query("INSERT INTO directory_listings(slug,name,status,short_description,description,city) VALUES('legacy','Korábban nyilvános','published',$1,$2,'Budapest') RETURNING id",[profile.short_description,profile.description])).rows[0].id;
   await query("INSERT INTO directory_listing_categories(listing_id,category_id) SELECT $1,id FROM directory_categories WHERE slug='pszichologusok'",[legacy]);
@@ -68,7 +76,7 @@ test('PostgreSQL: grandfather snapshot, signed payment lifecycle, recurrence, ra
   const app=express();app.use(express.json());app.use(express.urlencoded({extended:false}));app.use(cookieParser());
   accounts=createProviderAccountService({pool:db,dbState,secret:'isolated-billing-account-secret',baseUrl:'http://127.0.0.1',mailer,env});accounts.register(app);
   const auth=(req,res,next)=>{if(req.get('X-Test-Admin')!=='yes')return res.status(401).json({error:'admin required'});req.user={email:'admin@example.test'};next();};
-  service=createProviderSubscriptionService({pool:db,dbState,accounts,auth,secret:'isolated-billing-encryption-secret',baseUrl:'http://127.0.0.1',mailer,env,gateway});service.register(app);
+  service=createProviderSubscriptionService({pool:db,dbState,accounts,auth,secret:'isolated-billing-encryption-secret',baseUrl:'http://127.0.0.1',mailer,env,gateway,now});service.register(app);
   createProviderProfileService({pool:db,dbState,accounts,auth,subscriptions:service}).register(app);
   server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});origin='http://127.0.0.1:'+server.address().port;
   const anonymous=browser();await anonymous.bootstrap();assert.equal((await anonymous.call('/api/provider/subscription')).status,401);
@@ -119,7 +127,7 @@ test('PostgreSQL: grandfather snapshot, signed payment lifecycle, recurrence, ra
   const missingTrace=await provider('missing-trace'),traceOrder=await service.checkout(missingTrace.id,billing);gateway.succeed(traceOrder.payment.payment_id,{TraceId:null});await releasePoll(traceOrder.payment.id);await service.refreshPayment(traceOrder.payment.id);assert.equal((await service.getStatus(missingTrace.id)).subscription.auto_renew,false);assert.equal(await eligible(missingTrace.listing.id),true);
   const balance=await provider('balance'),balanceOrder=await service.checkout(balance.id,billing);gateway.succeed(balanceOrder.payment.payment_id,{TraceId:null,FundingSource:'Balance'});await releasePoll(balanceOrder.payment.id);await service.refreshPayment(balanceOrder.payment.id);assert.equal((await service.getStatus(balance.id)).subscription.auto_renew,true);
   // Sandbox never grants production visibility, and creates no tax invoice task.
-  const sandboxEnv={...env,BARION_ENVIRONMENT:'sandbox'},sandboxGateway=fakeGateway(sandboxEnv),sandbox=createProviderSubscriptionService({pool:db,dbState,accounts,auth,secret:'isolated-billing-encryption-secret',baseUrl:'http://127.0.0.1',mailer,env:sandboxEnv,gateway:sandboxGateway});
+  const sandboxEnv={...env,BARION_ENVIRONMENT:'sandbox'},sandboxGateway=fakeGateway(sandboxEnv,now),sandbox=createProviderSubscriptionService({pool:db,dbState,accounts,auth,secret:'isolated-billing-encryption-secret',baseUrl:'http://127.0.0.1',mailer,env:sandboxEnv,gateway:sandboxGateway,now});
   const sandboxProvider=await provider('sandbox'),sandboxOrder=await sandbox.checkout(sandboxProvider.id,billing);sandboxGateway.succeed(sandboxOrder.payment.payment_id);await releasePoll(sandboxOrder.payment.id);await sandbox.refreshPayment(sandboxOrder.payment.id);assert.equal(await eligible(sandboxProvider.listing.id),false);assert.equal((await query('SELECT count(*)::int AS n FROM provider_subscription_invoices WHERE payment_id=$1',[sandboxOrder.payment.id])).rows[0].n,0);
   // Refunds cannot be reactivated by duplicate success callbacks.
   const refundedPayment=bOrder.payment.id,refundState=gateway.states.get(normalizeId(bOrder.payment.payment_id));refundState.Total=0;refundState.Transactions.push({TransactionType:'Refund',Status:'Succeeded',Total:6350});await releasePoll(refundedPayment);await service.refreshPayment(refundedPayment);assert.equal(await eligible(b.listing.id),false);assert.equal((await payment(refundedPayment)).status,'refunded');refundState.Total=6350;refundState.Transactions=refundState.Transactions.slice(0,1);await service._test.applyState(refundedPayment,refundState);assert.equal(await eligible(b.listing.id),false);assert.equal((await query('SELECT status FROM provider_subscription_invoices WHERE payment_id=$1',[refundedPayment])).rows[0].status,'credit_required');
@@ -154,9 +162,55 @@ test('PostgreSQL: grandfather snapshot, signed payment lifecycle, recurrence, ra
    await Promise.all([service._test.applyState(racerOrder.payment.id,await gateway.state(racerOrder.payment.payment_id)),service.cancel(racer.id)]);
    assert.equal((await service.getStatus(racer.id)).subscription.auto_renew,false);assert.equal(await eligible(racer.listing.id),true);
   }
+  // Existing orders predate this offer; seed their immutable records explicitly
+  // because the current checkout correctly refuses all orders during the offer.
+  async function oldOrder(name,{kind='initial',status='created',attempts=0,known=false}={}){
+   const owner=await provider(name),subscriptionId=crypto.randomUUID(),id=crypto.randomUUID(),recurrence=crypto.randomUUID(),gatewayId=known?crypto.randomUUID():null;
+   const consentAt=new Date('2026-12-01T10:00:00Z'),template=await payment(first.id),request=service._test.unseal(template.request_ciphertext);
+   Object.assign(request,{PaymentRequestId:id,OrderNumber:id,PayerHint:owner.email,RecurrenceId:recurrence,InitiateRecurrence:kind==='initial'});request.Transactions[0].POSTransactionId=id;
+   if(kind==='renewal'){delete request.PurchaseInformation;request.TraceId='old-offer-trace';}
+   await query(`INSERT INTO provider_subscriptions(id,account_id,listing_id,environment,status,auto_renew,consent_version,consent_at,terms_snapshot,recurrence_ciphertext,trace_ciphertext,funding_source,mandate_expires_at,billing_ciphertext,period_start,period_end,paid_until,next_payment_at)
+    VALUES($1,$2,$3,'production','active',true,'old-consent',$4,'Original accepted contract',$5,$6,'BankCard','2031-12-01T10:00:00Z',$7,now()-interval '1 month',now()-interval '1 minute',now()-interval '1 minute',now()-interval '1 minute')`,[subscriptionId,owner.id,owner.listing.id,consentAt,service._test.seal(recurrence),service._test.seal('old-offer-trace'),service._test.seal({...billing,billing_email:owner.email})]);
+   await query(`INSERT INTO provider_subscription_payments(id,subscription_id,account_id,listing_id,environment,kind,status,payment_request_id,idempotency_key,merchant_fingerprint,request_ciphertext,consent_version,consent_at,terms_snapshot,start_attempts,barion_payment_id,created_at)
+    VALUES($1,$2,$3,$4,'production',$5,$6,$1,$7,$8,$9,'old-consent',$10,'Original accepted contract',$11,$12,$10)`,[id,subscriptionId,owner.id,owner.listing.id,kind,status,crypto.randomUUID(),template.merchant_fingerprint,service._test.seal(request),consentAt,attempts,gatewayId?normalizeId(gatewayId):null]);
+   if(known)gateway.states.set(normalizeId(gatewayId),{PaymentId:gatewayId,PaymentRequestId:id,Status:'Prepared',PaymentType:'Immediate',FundingSource:'BankCard',TraceId:'old-offer-trace',Total:6350,Currency:'HUF',Transactions:[{TransactionId:crypto.randomUUID(),POSTransactionId:id,Total:6350,Currency:'HUF',Status:'Succeeded',TransactionType:'CardPayment',Payee:{Email:env.BARION_PAYEE_EMAIL}}]});
+   return {owner,subscriptionId,id,gatewayId};
+  }
+  await setNow(new Date(Date.parse(FREE_LAUNCH_UNTIL)-1));
+  const freeProvider=await provider('free-launch'),freeStatus=await service.getStatus(freeProvider.id);
+  assert.equal(freeStatus.offer.active,true);assert.equal(freeStatus.offer.timezone,'Europe/Budapest');assert.equal(freeStatus.entitlement.reason,'launch_free');assert.equal(freeStatus.entitlement.active,true);assert.equal(freeStatus.entitlement.free_until,FREE_LAUNCH_UNTIL);assert.equal(freeStatus.can_checkout,false);assert.equal(freeStatus.subscription,null);
+  const stillLegacy=await service.getStatus(grandfather.id);assert.equal(stillLegacy.entitlement.reason,'legacy_free');assert.equal(new Date(stillLegacy.entitlement.free_until).toISOString(),'2028-12-31T23:00:00.000Z');assert.equal(new Date(stillLegacy.entitlement.legacy_free_until).toISOString(),'2028-12-31T23:00:00.000Z');
+  const disabledGateway=fakeGateway({...env,BARION_PAYMENTS_ENABLED:'0'},now),disabledPayments=createProviderSubscriptionService({pool:db,dbState,accounts,auth,secret:'isolated-billing-encryption-secret',baseUrl:'http://127.0.0.1',mailer,env:{...env,BARION_PAYMENTS_ENABLED:'0'},gateway:disabledGateway,now});
+  const noPayments=await disabledPayments.getStatus(freeProvider.id);assert.equal(noPayments.ready,false);assert.equal(noPayments.entitlement.active,true);assert.equal(noPayments.entitlement.reason,'launch_free');
+  const freeBefore=(await query('SELECT count(*)::int AS n FROM provider_subscriptions')).rows[0].n,launchStarts=gateway.calls.length,launchMail=(await query('SELECT count(*)::int AS n FROM provider_subscription_mail')).rows[0].n;
+  assert.equal((await freeProvider.client.call('/api/provider/subscription/checkout',{method:'POST',body:{}})).body.code,'LAUNCH_FREE');
+  assert.equal((await query('SELECT count(*)::int AS n FROM provider_subscriptions')).rows[0].n,freeBefore);assert.equal((await query('SELECT count(*)::int AS n FROM provider_subscription_mail')).rows[0].n,launchMail);assert.equal(gateway.calls.length,launchStarts);
+  const unsent=await oldOrder('launch-unsent'),unknown=await oldOrder('launch-unknown',{status:'uncertain',attempts:1}),oldRenewal=await oldOrder('launch-renewal',{kind:'renewal'}),sentOrder=await oldOrder('launch-sent',{status:'pending',attempts:1,known:true});
+  const originals=new Map();for(const item of [unsent,unknown,oldRenewal,sentOrder])originals.set(item.id,await payment(item.id));
+  await Promise.all([service._test.startPayment(unsent.id),service._test.startPayment(unknown.id),service._test.startPayment(oldRenewal.id)]);
+  assert.equal(gateway.calls.length,launchStarts);assert.equal((await payment(unsent.id)).status,'cancelled');assert.equal((await payment(oldRenewal.id)).status,'cancelled');assert.equal((await payment(unknown.id)).status,'manual_review');assert.equal((await payment(unknown.id)).error_code,'LAUNCH_FREE_PAYMENT_UNCERTAIN');
+  // A disabled gateway still permanently pauses existing renewal permissions.
+  await disabledPayments._test.dueRenewals();assert.equal(disabledGateway.calls.length,0);
+  for(const item of [unsent,unknown,oldRenewal,sentOrder]){
+   const paused=await sub(item.subscriptionId),current=await payment(item.id),original=originals.get(item.id);
+   assert.equal(paused.auto_renew,false);assert.equal(paused.next_payment_at,null);assert.equal(paused.status,'requires_action');assert.equal(paused.terms_snapshot,'Original accepted contract');assert.equal(paused.consent_at.toISOString(),'2026-12-01T10:00:00.000Z');
+   for(const field of ['request_ciphertext','idempotency_key','consent_version','terms_snapshot'])assert.equal(current[field],original[field],field+' is immutable');assert.equal(current.consent_at.toISOString(),original.consent_at.toISOString());
+  }
+  gateway.succeed(sentOrder.gatewayId);const launchReads=gateway.stateCalls;await service.refreshPayment(sentOrder.id);
+  assert(gateway.stateCalls>launchReads);assert.equal((await payment(sentOrder.id)).status,'succeeded');assert.equal((await sub(sentOrder.subscriptionId)).auto_renew,false);assert.equal((await sub(sentOrder.subscriptionId)).next_payment_at,null);assert.equal((await query('SELECT count(*)::int AS n FROM provider_subscription_invoices WHERE payment_id=$1',[sentOrder.id])).rows[0].n,1,'An already sent successful payment keeps its invoice history');
+  assert.equal((await service.adminOverview()).offer.active,true);assert.equal(gateway.calls.length,launchStarts);
+  await setNow(FREE_LAUNCH_UNTIL);
+  const expiredOffer=await service.getStatus(freeProvider.id);assert.equal(expiredOffer.offer.active,false);assert.equal(expiredOffer.entitlement.active,false);assert.equal(expiredOffer.entitlement.free_until,FREE_LAUNCH_UNTIL);assert.equal(expiredOffer.entitlement.reason,'payment_required');assert.equal(expiredOffer.can_checkout,true);assert.equal(expiredOffer.subscription,null,'The free offer did not create an automatic mandate');
+  assert.equal((await service.getStatus(grandfather.id)).entitlement.reason,'legacy_free');
+  // A process that missed the whole offer also cannot charge an old mandate.
+  const offline=await oldOrder('launch-offline',{kind:'renewal'});await service._test.dueRenewals();await service._test.startPayment(offline.id);await service._test.startPayment(unknown.id);
+  assert.equal((await sub(offline.subscriptionId)).auto_renew,false);assert.equal((await sub(offline.subscriptionId)).last_error_code,'LAUNCH_FREE_RENEWAL_PAUSED');assert.equal(gateway.calls.length,launchStarts);
+  gateway.setMode('Prepared');const freshOrder=await service.checkout(freeProvider.id,billing);assert.equal(gateway.calls.length,launchStarts+1);assert.equal(freshOrder.payment.status,'pending');
+  const freshSub=await sub(freshOrder.subscription.id);assert.equal(freshSub.consent_at.toISOString(),FREE_LAUNCH_UNTIL);assert.match(freshSub.consent_version,/launch-2027q1-v3$/);
+  gateway.succeed(freshOrder.payment.payment_id);await service._test.applyState(freshOrder.payment.id,await gateway.state(freshOrder.payment.payment_id));assert.equal((await sub(freshSub.id)).auto_renew,true,'Only a fresh explicit order after the exact cutoff enables paid renewal');
   // Disabled owner suppresses even grandfathered visibility.
   await query('UPDATE provider_accounts SET disabled_at=now() WHERE id=$1',[grandfather.id]);assert.equal(await eligible(legacy),false);
   const adminClient=browser({},true);await adminClient.bootstrap();const overview=await adminClient.call('/api/admin/provider-subscriptions');assert.equal(overview.status,200);assert(overview.body.counts.manual_review>=5);assert(!JSON.stringify(overview.body).includes(env.BARION_POS_KEY));assert(!JSON.stringify(overview.body).includes('original trace'));assert.equal(sent.length,0);
-  console.log('PROVIDER_SUBSCRIPTIONS_DB_OK: snapshot, explicit ownership, CSRF, checkout concurrency, callbacks, v4 polling coalescing, amount/currency/order/payee binding, duplicate success, recurrence, cancellation, unknown responses, refunds, sandbox, invoice metadata. No real charges or emails.');
+  console.log('PROVIDER_SUBSCRIPTIONS_DB_OK: snapshot, explicit ownership, CSRF, checkout concurrency, callbacks, v4 polling coalescing, verified payments, recurrence, cancellation, refunds, sandbox, invoice metadata, Budapest free-launch boundary, no free-period charges, immutable old mandates, known-payment reconciliation and fresh opt-in after expiry. No real charges or emails.');
  }finally{service?.stop();accounts?.stop();if(server)await new Promise(resolve=>server.close(resolve));await db.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE').catch(()=>{});await admin.end();}
 });

@@ -56,6 +56,8 @@ jobs:
           node --check lib/barion.cjs
           node --check lib/barion-pixel.cjs
           node --check lib/provider-subscriptions.cjs
+          node --check lib/provider-promotions.cjs
+          node --test scripts/test-provider-promotions.cjs
           node --check lib/provider-billing-admin.cjs
           node --check subscription.js
           node --check barion-pixel.js

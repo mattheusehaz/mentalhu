@@ -40,16 +40,22 @@ function fakeGateway(env,now=()=>new Date()){
   };
 }
 
-async function createFixture({environment='production',at=new Date().toISOString()}={}){
+// Paid-flow tests run after the launch offer. Promotion tests pass an explicit
+// boundary clock; no clock override reaches the application or a real service.
+async function createFixture({environment='production',at='2027-04-15T10:00:00.000Z'}={}){
   const connectionString=process.env.TEST_DATABASE_URL;
   assert(connectionString,'TEST_DATABASE_URL must identify disposable local PostgreSQL');
   const url=new URL(connectionString);
   assert(['postgres:','postgresql:'].includes(url.protocol)&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&/^\/[A-Za-z0-9_]*test[A-Za-z0-9_]*$/i.test(url.pathname),'Disposable loopback PostgreSQL test database required');
   const schema='provider_publications_test_'+crypto.randomBytes(8).toString('hex');
-  const control=new Pool({connectionString,ssl:false}),db=new Pool({connectionString,ssl:false,options:'-c search_path='+schema,max:12});
+  const control=new Pool({connectionString,ssl:false}),db=new Pool({connectionString,ssl:false,options:'-c search_path='+schema+',pg_catalog',max:12});
   const root=path.resolve(__dirname,'..'),dbState={ready:true},secret=crypto.randomBytes(32).toString('hex');
   const env={NODE_ENV:'test',BARION_ENVIRONMENT:environment,BARION_POS_KEY:crypto.randomUUID(),BARION_PAYEE_EMAIL:'publication-merchant@example.test',BARION_PAYMENTS_ENABLED:'1',BARION_RECURRING_ENABLED:'0',BARION_PIXEL_ID:'BP-1234567890-01'};
-  let clock=new Date(at),server,accounts,service,created=false,mailAttempts=0,base,closed=false;
+  let clock=new Date(at),clockSync=Promise.resolve(),server,accounts,service,created=false,mailAttempts=0,base,closed=false;
+  // Keep the existing synchronous test-clock API. Every subsequent pool query
+  // or transaction waits for its schema-private PostgreSQL clock to catch up.
+  const connect=db.connect.bind(db);
+  db.connect=function(callback){if(typeof callback==='function'){void clockSync.then(()=>connect(callback)).catch(callback);return;}return clockSync.then(()=>connect());};
   const now=()=>new Date(clock),gateway=fakeGateway(env,now),auditEvents=[];
   const mailer={ready:async()=>false,seal:JSON.stringify,unseal:JSON.parse,send:async()=>{mailAttempts++;throw Error('Real email is prohibited in publication tests');}};
   const auth=(req,res,next)=>{if(req.get('X-Test-Admin')!=='yes')return res.status(401).json({code:'ADMIN_REQUIRED'});req.user={email:'publication-admin@example.test',role:'admin'};next();};
@@ -57,7 +63,7 @@ async function createFixture({environment='production',at=new Date().toISOString
   async function close(){
     if(closed)return;closed=true;service?.stop();accounts?.stop();
     if(server)await new Promise(resolve=>server.close(resolve));
-    await db.end();if(created)await control.query('DROP SCHEMA '+schema+' CASCADE');await control.end();
+    await clockSync;await db.end();if(created)await control.query('DROP SCHEMA '+schema+' CASCADE');await control.end();
   }
   function client(cookies={},admin=false){
     const jar={...cookies};let csrf='';
@@ -75,7 +81,9 @@ async function createFixture({environment='production',at=new Date().toISOString
     const account=(await db.query(`INSERT INTO provider_accounts(email,display_name,email_verified_at,approved_at,disabled_at,provider_profile_started_at,consent_at,consent_version)
       VALUES($1,$2,CASE WHEN $3 THEN now() END,CASE WHEN $4 THEN now() END,CASE WHEN $5 THEN now() END,CASE WHEN $6 THEN now() END,now(),'publication-test') RETURNING *`,[label+'@example.test','Teszt szakértő '+label,verified,approved,disabled,provider])).rows[0];
     const token=crypto.randomBytes(32).toString('hex');
-    await db.query("INSERT INTO provider_account_sessions(session_hash,account_id,expires_at) VALUES($1,$2,now()+interval '1 day')",[hash(token),account.id]);
+    // Fixture sessions span synthetic month/year jumps; account-expiry behavior
+    // is covered by the dedicated account tests, not these billing scenarios.
+    await db.query("INSERT INTO provider_account_sessions(session_hash,account_id,expires_at) VALUES($1,$2,now()+interval '20 years')",[hash(token),account.id]);
     const browser=client({mental_provider:token});await browser.bootstrap();
     let listing=null;
     if(provider){
@@ -93,7 +101,10 @@ async function createFixture({environment='production',at=new Date().toISOString
     const guard=await control.connect();
     try {assert(['127.0.0.1','localhost','::1'].includes(guard.connectionParameters.host)&&/test/i.test(guard.connectionParameters.database));assert(/test/i.test((await guard.query('SELECT current_database() AS name')).rows[0].name));}finally{guard.release();}
     await control.query('CREATE SCHEMA '+schema);created=true;
-    for(const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','021_reader_accounts.sql','024_provider_subscriptions.sql','025_provider_publications.sql'])await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
+    await db.query('CREATE TABLE fixture_clock(singleton boolean PRIMARY KEY CHECK(singleton),current_at timestamptz NOT NULL)');
+    await db.query('INSERT INTO fixture_clock VALUES(true,$1)',[clock]);
+    await db.query("CREATE FUNCTION now() RETURNS timestamptz LANGUAGE SQL STABLE AS 'SELECT current_at FROM fixture_clock WHERE singleton'");
+    for(const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','021_reader_accounts.sql','024_provider_subscriptions.sql','025_provider_publications.sql','027_provider_free_launch.sql'])await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
     const app=express();app.use(express.json({limit:'1mb'}));app.use(express.urlencoded({extended:false}));app.use(cookieParser());
     server=await new Promise(resolve=>{const listener=app.listen(0,'127.0.0.1',()=>resolve(listener));});base='http://127.0.0.1:'+server.address().port;
     accounts=createProviderAccountService({pool:db,dbState,secret,baseUrl:base,mailer,env});accounts.register(app);
@@ -103,7 +114,7 @@ async function createFixture({environment='production',at=new Date().toISOString
     createArticleService({pool:db,dbState,cleanHtml:require('sanitize-html')}).register(app);
     app.use((error,_req,res,_next)=>res.status(error.httpStatus||500).json({code:error.code||'UNEXPECTED_TEST_ERROR',error:error.message}));
     const admin=client({},true);await admin.bootstrap();
-    return {db,base,root,schema,env,accounts,service,gateway,admin,client,seedAccount,close,now,setNow(value){clock=new Date(value);assert(Number.isFinite(clock.valueOf()));},get mailAttempts(){return mailAttempts;},auditEvents};
+    return {db,base,root,schema,env,accounts,service,gateway,admin,client,seedAccount,close,now,setNow(value){clock=new Date(value);assert(Number.isFinite(clock.valueOf()));const stamp=new Date(clock);clockSync=clockSync.then(()=>control.query('UPDATE '+schema+'.fixture_clock SET current_at=$1',[stamp]));return clockSync;},get mailAttempts(){return mailAttempts;},auditEvents};
   }catch(error){await close();throw error;}
 }
 

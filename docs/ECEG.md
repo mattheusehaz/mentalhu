@@ -1,5 +1,9 @@
 # eCÉG-számlázás a MENTÁL.hu oldalon
 
+## Díjmentes megjelenések 2027. március 31-ig
+
+Az adatlapos és a szakértői cikkes megjelenés 2027. március 31. magyar idő szerinti végéig minden szolgáltatónak díjmentes. Ezekhez nincs fizetés és nincs automatikus számlázási feladat: a rendszer nem készít nullás vagy színlelt, kifizetett számlát. A díjmentes cikkek megjelenési jogosultsága a kézirat változatához és az admin közzétételéhez kapcsolódik. Az eCÉG-kapcsolat előre beállítható és ellenőrizhető; automatikus számla csak tényleges, ellenőrzött, az aktiválási határ utáni fizetésből keletkezhet. A korábbi fizetések és számlák megmaradnak. Részletek: [BARION.md](BARION.md) és [PROVIDER_PUBLICATIONS.md](PROVIDER_PUBLICATIONS.md).
+
 ## Működés és korlátok
 
 A MENTÁL.hu üzemeltetője és a számlák kiállítója **Technokrats Kft.**, teljes nevén **Technokrats Korlátolt Felelősségű Társaság**, adószáma **14536472-2-41**, cégjegyzékszáma **01-09-908333**, székhelye **1054 Budapest, Szabadság tér 7. II. em. 1.** A közös forrás `lib/operator.cjs`. Az impresszumban a főszerkesztő **Badenszki Erika**. Az üzemeltető adatai az új szerződéses tájékoztatókban és a hírlevél hozzájárulásában is megjelennek; a korábban elfogadott és eltárolt szövegek történeti bizonyítékok, ezért nem íródnak át.

@@ -4,9 +4,10 @@
   "category_navigation_count": 31,
   "frontend_scripts": "external",
   "content_source": "database",
-  "deploy_marker": "provider-eceg-technokrats-20261203",
+  "deploy_marker": "provider-free-launch-20261203",
   "provider_billing": "barion-monthly-6350-v1",
   "provider_publications": "reviewed-once-12700-v1",
   "operator": "technokrats-14536472-2-41",
-  "provider_invoicing": "eceg-v1-monthly-private-pdf"
+  "provider_invoicing": "eceg-v1-monthly-private-pdf",
+  "provider_promotion": "all-appearances-free-through-20270331"
 }
