@@ -324,18 +324,33 @@ async function main() {
   assert.equal(await ownerPage.locator('#providerPublicLink').isVisible(), false);
   assert.equal((await guest.request.get(base + '/api/public/listings/' + draft.listing.slug)).status(), 404);
   await fillProfile(ownerPage, applicantName, category.slug);
-  // Editorial acceptance alone cannot publish a new, unpaid provider. Only after
-  // asserting the real gate do we grant this isolated legacy fixture entitlement
-  // and continue the existing account/publication workflow.
-  const unpaid = await perform(ownerPage, 'PUT', '/api/account/provider-profile',
-    () => ownerPage.locator('#providerProfileForm button[value="publish"]').click(), 402);
-  assert.equal(unpaid.code, 'SUBSCRIPTION_REQUIRED');
-  await until(async () => await ownerPage.locator('#providerProfileForm').getAttribute('aria-busy') === 'false', 'unpaid publish denied');
-  assert.equal((await db.query('SELECT status FROM directory_listings WHERE id=$1', [draft.listing.id])).rows[0].status, 'draft');
-  assert.equal((await guest.request.get(base + '/api/public/listings/' + draft.listing.slug)).status(), 404);
-  await grantLegacyListings(db,draft.listing.id);
+  // During the launch an accepted new provider publishes without a payment or
+  // grandfathered entitlement. After expiry the original paid gate still applies.
+  const listingBilling = await getJson(owner, '/api/provider/subscription');
+  const launch = Date.now() < Date.parse('2027-03-31T22:00:00.000Z');
+  assert.equal(listingBilling.offer.active, launch);
+  if (launch) {
+    assert.equal(listingBilling.entitlement.reason, 'launch_free');
+    assert.equal(listingBilling.entitlement.free_until, '2027-03-31T22:00:00.000Z');
+    assert.equal(listingBilling.can_checkout, false);
+    assert.equal(listingBilling.subscription, null);
+    assert.deepEqual(listingBilling.payments, []);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM provider_listing_entitlements WHERE listing_id=$1', [draft.listing.id])).rows[0].n, 0);
+  } else {
+    const unpaid = await perform(ownerPage, 'PUT', '/api/account/provider-profile',
+      () => ownerPage.locator('#providerProfileForm button[value="publish"]').click(), 402);
+    assert.equal(unpaid.code, 'SUBSCRIPTION_REQUIRED');
+    await until(async () => await ownerPage.locator('#providerProfileForm').getAttribute('aria-busy') === 'false', 'unpaid publish denied');
+    assert.equal((await db.query('SELECT status FROM directory_listings WHERE id=$1', [draft.listing.id])).rows[0].status, 'draft');
+    assert.equal((await guest.request.get(base + '/api/public/listings/' + draft.listing.slug)).status(), 404);
+    await grantLegacyListings(db,draft.listing.id);
+  }
   const published = await saveProfile(ownerPage, 'publish');
   assert.equal(published.listing.status, 'published');
+  if (launch) {
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM provider_subscriptions WHERE listing_id=$1', [draft.listing.id])).rows[0].n, 0);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM provider_subscription_payments WHERE listing_id=$1', [draft.listing.id])).rows[0].n, 0);
+  }
   assert.equal(await ownerPage.locator('#providerPublicLink').getAttribute('href'), published.listing.url);
   assert.equal((await getJson(guest, '/api/public/categories')).find(item => item.slug === category.slug).listing_count, originalCount + 1,
     'Category counts include the newly published owned profile');
