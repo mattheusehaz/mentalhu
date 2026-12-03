@@ -1,0 +1,86 @@
+'use strict';
+
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {readFileSync}=require('node:fs');
+const {parseDocument}=require('htmlparser2');
+const {renderProviderPublicationsPage,renderProviderPublicationPaymentPage}=require('../lib/provider-publication-views.cjs');
+const {renderProviderPage}=require('../lib/provider-views.cjs');
+const ui=require('../provider-publications.js');
+const all=node=>[node,...(node.children||[]).flatMap(all)];
+const nodes=markup=>all(parseDocument(markup));
+const text=node=>(node.type==='text'?node.data:'')+(node.children||[]).map(text).join('');
+
+test('private publication views have unique IDs, working accessible references and noindex',()=>{
+  for(const render of [renderProviderPublicationsPage,renderProviderPublicationPaymentPage]){
+    const markup=render(),elements=nodes(markup),ids=elements.map(node=>node.attribs?.id).filter(Boolean);
+    assert.equal(new Set(ids).size,ids.length);
+    for(const node of elements)for(const attr of ['for','aria-labelledby','aria-describedby','aria-controls'])for(const id of (node.attribs?.[attr]||'').split(' ').filter(Boolean))assert(ids.includes(id),'Missing '+id);
+    assert.match(markup,/<meta name="robots" content="noindex, nofollow">/);
+    for(const path of ['/aszf','/fizetesi-tajekoztato','/fizetesi-adatkezeles','/impresszum'])assert(elements.some(node=>node.name==='a'&&node.attribs.href===path),path);
+  }
+});
+
+test('editor discloses total character, image, price and calendar-month limits',()=>{
+  const elements=nodes(renderProviderPublicationsPage()),main=elements.find(node=>node.attribs?.id==='tartalom'),copy=text(main);
+  assert.match(copy,/10 000 Ft \+ áfa/);assert.match(copy,/12 700 Ft/);assert.match(copy,/30 000 Ft \+ áfa/);
+  assert.match(copy,/naptári hónaponként legfeljebb 2 cikk/i);assert.match(copy,/cím, a bevezető és a törzs együtt/i);
+  assert.match(copy,/2028 végéig/);assert.match(copy,/tagságon felül/);
+  const upload=elements.find(node=>node.attribs?.id==='publicationImageFile');assert.equal(upload.attribs.accept,'image/jpeg,image/png,image/webp');
+  assert(!elements.some(node=>node.attribs?.id==='publicationCheckoutForm'),'checkout must stay on its separate page');
+});
+
+test('neutral checkout contains four unchecked required consents and no manuscript editor or recurring order',()=>{
+  const markup=renderProviderPublicationPaymentPage(),elements=nodes(markup),form=elements.find(node=>node.attribs?.id==='publicationCheckoutForm');assert(form);
+  const controls=all(form).filter(node=>['input','select','button'].includes(node.name));
+  for(const name of ['terms_accepted','privacy_accepted','rights_accepted','service_start_accepted']){
+    const box=controls.find(node=>node.attribs.name===name);assert(box,name);assert.equal(box.attribs.type,'checkbox');assert(Object.hasOwn(box.attribs,'required'));assert(!Object.hasOwn(box.attribs,'checked'));
+  }
+  assert(!controls.some(node=>/recurring|card|cvc|cvv|kartyaszam/i.test(node.attribs.name||'')));
+  for(const id of ['publicationEditor','publicationTitle','publicationExcerpt','publicationBody','publicationImages','publicationPreview'])assert(!elements.some(node=>node.attribs?.id===id),id+' leaks editor DOM');
+  const pay=controls.find(node=>node.attribs.id==='publicationPay');assert.match(text(pay),/Megrendelés és fizetés.*12 700 Ft/);assert(Object.hasOwn(pay.attribs,'disabled'));
+  assert(markup.indexOf('/assets/barion-banner.svg')<markup.indexOf('id="publicationCheckoutForm"'));
+  assert.match(markup,/width="567" height="108"/);
+});
+
+test('character limits count Unicode code points across all manuscript fields',()=>{
+  const values={title:'😀'.repeat(200),excerpt:'á'.repeat(500),body:'🙂'.repeat(4300),category:'Szakértői tartalom'};
+  assert.equal(ui.characterCount(values),5000);assert.equal(ui.textError(values,{submit:true}),'');
+  assert.match(ui.textError({...values,body:values.body+'!'}),/5 000/);
+  assert.match(ui.textError({...values,title:'😀'.repeat(201)}),/200/);
+  assert.equal(ui.count('e\u0301'),2,'combining marks are separate code points, not grapheme clusters');
+  assert.match(ui.textError({title:'Cím',body:'Rövid',excerpt:'',category:'Téma'},{submit:true}),/5 karakter/);
+});
+
+test('plain text preview escapes markup and preserves paragraph boundaries',()=>{
+  const preview=ui.paragraphs('<img src=x onerror=alert(1)>\n\nMásodik <script>bad()</script>\nsor');
+  const elements=nodes(preview);assert.equal(elements.filter(node=>node.name==='p').length,2);
+  assert(!elements.some(node=>['script','img','iframe','a'].includes(node.name)));
+  assert.match(text(parseDocument(preview)),/<img src=x onerror=alert\(1\)>/);
+  assert.match(preview,/Második &lt;script&gt;bad\(\)&lt;\/script&gt;\nsor/);
+});
+
+test('image metadata and private image URLs cannot cross the declared boundaries',()=>{
+  assert.equal(ui.imageTextError({alt_text:'Kép leírása',credit:'Saját fotó',caption:''}),'');
+  assert.match(ui.imageTextError({alt_text:'',credit:'Saját fotó'}),/alt/);
+  assert.match(ui.imageTextError({alt_text:'a'.repeat(200),credit:'b'.repeat(200),caption:'c'.repeat(201)}),/600/);
+  const path='/api/provider/publications/12345678-1234-1234-1234-123456789abc/images/abcdefab-abcd-abcd-abcd-abcdefabcdef',origin='https://mental.hu';
+  assert.equal(ui.privateImageUrl(path,origin),path);assert.equal(ui.privateImageUrl('https://tracker.invalid'+path,origin),'');assert.equal(ui.privateImageUrl(path+'?title=private',origin),'');
+  assert.equal(ui.privateImageUrl('/media/private.jpg',origin),'');
+});
+
+test('checkout validates exact one-time pricing and an actual Barion redirect host',()=>{
+  const plan={net:10000,vat:2700,gross:12700,currency:'HUF',recurring:false};assert(ui.planMatches(plan));
+  for(const changed of [{gross:6350},{currency:'EUR'},{recurring:true},{vat:0}])assert(!ui.planMatches({...plan,...changed}));
+  assert.equal(ui.gatewayUrl('https://secure.barion.com/Pay?id=abc'),'https://secure.barion.com/Pay?id=abc');
+  for(const url of ['https://secure.barion.com.evil.invalid/','https://secure.barion.com@evil.invalid/','http://secure.barion.com/','javascript:alert(1)','https://secure.barion.com:444/'])assert.equal(ui.gatewayUrl(url),'');
+});
+
+test('account entry links and admin mount are separate from the existing article editor',()=>{
+  const account=nodes(renderProviderPage('account'));
+  for(const id of ['providerPublicationsCard','providerPublicationsLink']){const link=account.find(node=>node.attribs?.id===id);assert(link);assert.equal(link.attribs.href,'/fiokom/cikkek');assert((link.attribs.rel||'').split(' ').includes('noreferrer'));}
+  const markup=readFileSync(require.resolve('../admin/index.html'),'utf8'),admin=nodes(markup);
+  assert.equal(admin.filter(node=>node.attribs?.id==='publicationsView').length,1);
+  assert(admin.some(node=>node.name==='button'&&node.attribs['data-view']==='publications'));
+  assert(markup.indexOf('/admin/publications.js')<markup.indexOf('/admin/admin.js'));
+});

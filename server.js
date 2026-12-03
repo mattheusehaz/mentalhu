@@ -188,7 +188,7 @@ async function migrate() {
   const parts = [0,1,2,3].map(i => fs.readFileSync(path.join(ROOT, 'migrations', '004_directory_expansion.sql.gz.b64.part' + i), 'utf8').trim());
   steps.push({ name: '004_directory_expansion', sql: zlib.gunzipSync(Buffer.from(parts.join(''), 'base64'), { maxOutputLength: 5 * 1024 * 1024 }).toString('utf8') });
   steps.push({ name: '005_restore_import_category_links.sql', sql: fs.readFileSync(path.join(ROOT, 'migrations', '005_restore_import_category_links.sql'), 'utf8') });
-  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
+  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql','025_provider_publications.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
   const client = await pool.connect();
   let locked = false;
   try {
@@ -283,6 +283,13 @@ const providerSubscriptions=require('./lib/provider-subscriptions.cjs').createPr
 providerSubscriptions.register(app);
 providerSubscriptions.start();
 require('./lib/provider-billing-admin.cjs').createProviderBillingAdmin({pool,dbState,auth,accounts:providerAccounts,audit}).register(app);
+const providerPublications=require('./lib/provider-publications.cjs').createProviderPublicationService({
+  pool,dbState,auth,accounts:providerAccounts,mailer:providerMailer,audit,
+  secret:crypto.createHmac('sha256',JWT_SECRET).update('mental-provider-publications-v1').digest('hex'),
+  baseUrl:process.env.MENTAL_PUBLIC_URL||'https://mental.hu',env:process.env
+});
+providerPublications.register(app);
+providerPublications.start();
 const submissionNotifications=require('./lib/submission-notifications.cjs').createSubmissionNotificationService({
   pool,dbState,auth,audit,accounts:providerAccounts,mailer:providerMailer,baseUrl:process.env.MENTAL_PUBLIC_URL||'https://mental.hu'
 });
@@ -302,6 +309,14 @@ const providerCrm=require('./lib/provider-crm.cjs').createProviderCrmService({
 providerCrm.register(app);
 providerCrm.start();
 const subscriptionViews=require('./lib/subscription-views.cjs');
+const publicationViews=require('./lib/provider-publication-views.cjs');
+for(const [route,render] of Object.entries({
+  '/fiokom/cikkek':'renderProviderPublicationsPage',
+  '/fiokom/cikkfizetes':'renderProviderPublicationPaymentPage'
+}))app.get(route,(_req,res)=>{
+  res.set({'Cache-Control':'private, no-store','Pragma':'no-cache','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'});
+  res.type('html').send(publicationViews[render]());
+});
 app.get('/fiokom/elofizetes',(_req,res)=>{
   res.set({'Cache-Control':'private, no-store','Pragma':'no-cache','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'});
   res.type('html').send(subscriptionViews.renderSubscriptionPage());
@@ -414,6 +429,10 @@ app.put('/api/admin/articles/:id', auth, async (req, res) => {
 
   const current = await pool.query('SELECT * FROM articles WHERE id=$1', [req.params.id]);
   if (!current.rows[0]) return res.status(404).json({ error: 'A cikk nem található.' });
+  if(current.rows[0].publication_origin==='provider_publication')return res.status(409).json({
+    error:'A szakembercikket a Tagi cikkbeküldések menüpontban kezeld. A jóváhagyott változat, a fizetés és a havi keret ott ellenőrizhető.',
+    code:'PROVIDER_PUBLICATION_USE_ADMIN_WORKFLOW'
+  });
 
   const slug = articleSlug(req.body.slug, title);
   const content = cleanHtml(req.body.content_html || '');
@@ -445,6 +464,11 @@ app.put('/api/admin/articles/:id', auth, async (req, res) => {
 });
 
 app.delete('/api/admin/articles/:id', auth, async (req, res) => {
+  const existing=await pool.query('SELECT publication_origin FROM articles WHERE id=$1',[req.params.id]);
+  if(existing.rows[0]?.publication_origin==='provider_publication')return res.status(409).json({
+    error:'A szakembercikk a Tagi cikkbeküldések menüpontból rejthető el. A megrendelés és a fizetés nyilvántartását megőrizzük.',
+    code:'PROVIDER_PUBLICATION_USE_ADMIN_WORKFLOW'
+  });
   const { rowCount } = await pool.query('DELETE FROM articles WHERE id=$1', [req.params.id]);
   if (!rowCount) return res.status(404).json({ error: 'A cikk nem található.' });
   audit('delete', 'article', req.params.id, req.user.email);

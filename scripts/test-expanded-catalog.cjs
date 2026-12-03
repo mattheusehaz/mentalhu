@@ -13,6 +13,46 @@ async function req(url,options={}){return fetch(url.startsWith('http')?url:base+
 async function read(route){const r=await req(route);assert.equal(r.status,200,route+' '+output);return r;}
 async function start(){child=spawn(process.execPath,['server.js'],{cwd:root,env:{...process.env,PORT:'18081',NODE_ENV:'test',CMS_JWT_SECRET:secret,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:adminPassword,BARION_PAYMENTS_ENABLED:'0',BARION_RECURRING_ENABLED:'0',BARION_POS_KEY:'',BARION_PIXEL_ID:''},stdio:['ignore','pipe','pipe']});child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>output+=x);for(let i=0;i<100;i++){assert.equal(child.exitCode,null,output);try{const r=await req('/health/ready');if(r.ok)return r.json();}catch{}await wait(200);}throw Error('Server never ready: '+output);}
 async function stop(){if(child&&child.exitCode===null){const done=once(child,'exit');child.kill('SIGTERM');await Promise.race([done,wait(2000)]);if(child.exitCode===null)child.kill('SIGKILL');}}
+async function publicationWiringTests(session){
+ const draftIds=[],marker='publication-http-'+crypto.randomBytes(8).toString('hex');
+ const adminRequest=(method,data)=>({method,headers:{'Content-Type':'application/json',Cookie:session,Origin:base},...(data===undefined?{}:{body:JSON.stringify(data)})});
+ const financialCounts=async()=>(await db.query('SELECT (SELECT count(*)::int FROM provider_publication_payments) AS payments,(SELECT count(*)::int FROM provider_publication_mail) AS mail')).rows[0];
+ const beforeFinancial=await financialCounts();
+ try{
+  for(const [route,mode] of [['/fiokom/cikkek','editor'],['/fiokom/cikkfizetes','payment']]){
+   const response=await read(route),html=await response.text();
+   assert.match(response.headers.get('content-type')||'',/^text\/html/);
+   assert.match(response.headers.get('cache-control')||'',/private/);assert.match(response.headers.get('cache-control')||'',/no-store/);
+   assert.equal(response.headers.get('pragma'),'no-cache');assert.match(response.headers.get('x-robots-tag')||'',/noindex/);assert.equal(response.headers.get('referrer-policy'),'no-referrer');
+   assert(html.includes('data-publication-page="'+mode+'"'),route+' renders the dedicated publication view');
+   assert(html.includes('id="publicationLogin"'));assert(html.includes('/provider-publications.js'));
+  }
+  const missing=crypto.randomUUID();
+  for(const route of ['/api/provider/publications','/api/provider/publications/'+missing,'/api/provider/publications/'+missing+'/payment-summary','/api/admin/provider-publications','/api/admin/provider-publications/'+missing+'/preview'])assert.equal((await req(route)).status,401,route+' requires authentication');
+  for(const route of ['/api/provider/publications','/api/admin/provider-publications/'+missing+'/action'])assert.equal((await req(route,{method:'POST',headers:{'Content-Type':'application/json',Origin:base},body:'{}'})).status,401,route+' write requires authentication');
+
+  // This is an isolated draft record, not a paid appearance or provider order.
+  // It specifically probes the generic CMS routes in the actual server.js app.
+  const guarded=(await db.query(`INSERT INTO articles(slug,title,category,excerpt,content_html,status,publication_origin,content_revision)
+   VALUES($1,$2,'Szakértői tartalom','Privát HTTP teszt','<p>Változatlan privát tesztkézirat.</p>','draft','provider_publication',$3) RETURNING *`,[marker,'Izolált publikációs védelem '+marker,crypto.randomUUID()])).rows[0];draftIds.push(guarded.id);
+  for(const [method,data] of [['PUT',{title:'Tiltott módosítás '+marker,slug:marker+'-changed',category:'Önismeret',excerpt:'Nem kerülhet ki',content_html:'<p>Nem elfogadott változat.</p>',status:'published'}],['DELETE',undefined]]){
+   const response=await req('/api/admin/articles/'+guarded.id,adminRequest(method,data));assert.equal(response.status,409,method+' cannot bypass the provider-publication workflow');
+   assert.equal((await response.json()).code,'PROVIDER_PUBLICATION_USE_ADMIN_WORKFLOW');
+   assert.deepEqual((await db.query('SELECT * FROM articles WHERE id=$1',[guarded.id])).rows[0],guarded,method+' preserves all protected draft fields');
+  }
+  assert.equal((await req('/cikk/'+marker)).status,404,'The protected draft never becomes public');
+  const publicSearch=await(await read('/api/public/articles?paginated=true&q='+encodeURIComponent(marker))).json();assert.equal(publicSearch.total,0);
+
+  // The new restriction must not disable normal CMS draft create/edit/delete.
+  const normalData={title:'Izolált normál CMS piszkozat '+marker,slug:marker+'-cms',category:'Önismeret',excerpt:'Normál szerkesztési teszt.',content_html:'<p>Első privát változat.</p>',status:'draft'};
+  const created=await req('/api/admin/articles',adminRequest('POST',normalData));assert.equal(created.status,201);const normal=await created.json();draftIds.push(normal.id);assert.equal(normal.status,'draft');assert.equal(normal.publication_origin,'cms');
+  const updated=await req('/api/admin/articles/'+normal.id,adminRequest('PUT',{...normalData,title:normalData.title+' – javítva',content_html:'<p>Második privát változat.</p>'}));assert.equal(updated.status,200);const changed=await updated.json();assert.equal(changed.status,'draft');assert.equal(changed.title,normalData.title+' – javítva');assert.equal(changed.content_html,'<p>Második privát változat.</p>');
+  assert.equal((await req('/cikk/'+normalData.slug)).status,404);
+  assert.equal((await req('/api/admin/articles/'+normal.id,adminRequest('DELETE'))).status,200);assert.equal((await db.query('SELECT id FROM articles WHERE id=$1',[normal.id])).rowCount,0);
+  assert.deepEqual(await financialCounts(),beforeFinancial,'Route wiring and CMS guards create no publication payments or email tasks');
+  console.log('PUBLICATION_HTTP_WIRING_OK',JSON.stringify({guestHtml:true,privateHeaders:true,accountApi401:true,adminApi401:true,genericCmsPut409:true,genericCmsDelete409:true,protectedDraftUnchanged:true,normalCmsDraftCrud:true,realPayments:0,realEmails:0}));
+ }finally{if(draftIds.length)await db.query('DELETE FROM articles WHERE id=ANY($1::bigint[])',[draftIds]);}
+}
 async function catalogTests(){
  await start();
  // Bundled catalog rows are inserted after migrations on a fresh test database.
@@ -33,6 +73,7 @@ async function catalogTests(){
  for(const p of privatePaths)assert.equal((await req(p)).status,404,p);
  assert.equal((await req('/api/admin/contact/inquiries')).status,401);
  const login=await req('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'admin@example.test',password:adminPassword})});assert.equal(login.status,200);const session=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');assert.equal((await req('/api/admin/contact/settings',{headers:{Cookie:session}})).status,200);assert.equal((await req('/api/admin/directory/listings',{headers:{Cookie:session}})).status,200);
+ await publicationWiringTests(session);
  const profile=first.items[0],publicApi=await(await read('/api/public/listings/'+profile.slug)).json();assert(!('admin_notes'in publicApi));assert(!('email_source_url'in publicApi));
  const sample=(await db.query('SELECT id,name FROM directory_listings ORDER BY id LIMIT 1')).rows[0];
  await db.query('UPDATE directory_listings SET name=$1 WHERE id=$2',[sample.name+' CI-EDIT',sample.id]);await stop();const restarted=await start();assert.equal(restarted.listings,health.listings);assert.equal((await db.query('SELECT name FROM directory_listings WHERE id=$1',[sample.id])).rows[0].name,sample.name+' CI-EDIT');await db.query('UPDATE directory_listings SET name=$1 WHERE id=$2',[sample.name,sample.id]);

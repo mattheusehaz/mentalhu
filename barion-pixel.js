@@ -3,13 +3,16 @@
  * No Full Pixel events or marketing authorization are sent. */
 (() => {
   'use strict';
-  const pages=new Set(['/szolgaltatoi-elofizetes','/fiokom/elofizetes','/aszf','/fizetesi-tajekoztato','/fizetesi-adatkezeles']);
+  const pages=new Set(['/szolgaltatoi-elofizetes','/fiokom/elofizetes','/fiokom/cikkfizetes','/aszf','/fizetesi-tajekoztato','/fizetesi-adatkezeles']);
   if(!pages.has(window.location.pathname))return;
   const id=document.currentScript?.dataset.barionPixelId;
   if(!/^BP-[A-Za-z0-9]{10}-\d{2}$/.test(id||''))return;
   // Unknown URL parameters/fragments might contain sensitive user-entered text.
   const params=new URLSearchParams(window.location.search);
-  if(window.location.hash||[...params].some(([name,value])=>!['paymentId','paymentid','PaymentId'].includes(name)||!/^[a-f0-9-]{32,36}$/i.test(value)))return;
+  const allowedParam=(name,value)=>name==='id'&&window.location.pathname==='/fiokom/cikkfizetes'
+    ? /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value)
+    : ['paymentId','paymentid','PaymentId'].includes(name)&&/^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(value);
+  if(window.location.hash||[...params].some(([name,value])=>!allowedParam(name,value)))return;
   // Links from reader/CRM pages use noreferrer. Fail closed if a different
   // same-site page nevertheless supplies its potentially sensitive referrer.
   if(document.referrer){

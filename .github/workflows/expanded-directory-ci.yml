@@ -64,6 +64,17 @@ jobs:
           node --test scripts/test-provider-subscriptions-db.cjs scripts/test-billing-admin-db.cjs
         env:
           TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
+      - name: Verify member publications, private manuscripts, monthly limits and one-time payments
+        run: |
+          node --check lib/provider-publications.cjs
+          node --check lib/provider-publication-views.cjs
+          node --check lib/provider-publication-terms.cjs
+          node --check provider-publications.js
+          node --check admin/publications.js
+          node --test scripts/test-provider-publications.cjs scripts/test-provider-publication-views.cjs scripts/test-publication-integration.cjs
+          node --test scripts/test-provider-publications-db.cjs
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
       - name: Verify provider accounts, profiles and recoverable trash
         run: |
           node --check lib/provider-accounts.cjs

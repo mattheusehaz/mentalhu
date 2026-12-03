@@ -14,26 +14,27 @@ async function api(url,opts={}){
   if(!r.ok) {const error=new Error(data.error||data||'Hiba történt');error.status=r.status;error.code=data.code;throw error;}
   return data;
 }
-function showLogin(){ window.MentalSubscriptionsAdmin?.reset();window.MentalNewsletterAdmin?.reset();$('#loginView').hidden=false; $('#appView').hidden=true;providerAdminCsrf='';clearTimeout(submissionState.poll); }
+function showLogin(){ window.MentalPublicationsAdmin?.reset();window.MentalSubscriptionsAdmin?.reset();window.MentalNewsletterAdmin?.reset();$('#loginView').hidden=false; $('#appView').hidden=true;providerAdminCsrf='';clearTimeout(submissionState.poll); }
 function showApp(me){
   $('#loginView').hidden=true;$('#appView').hidden=false;$('#userLabel').textContent=me.email||'';
   const params=new URL(window.location.href).searchParams,linked=params.get('submission')||'';
   submissionState.focusId=/^[1-9]\d{0,18}$/.test(linked)&&BigInt(linked)<=9223372036854775807n?linked:'';
   submissionState.locateLinked=!!submissionState.focusId;
   if(submissionState.focusId){submissionState.trash=false;submissionState.page=1;$('#submissionSearch').value='';$('#submissionStatusFilter').value='';}
-  openView(submissionState.focusId||params.get('view')==='submissions'?'submissions':['subscribers','newsletter'].includes(params.get('view'))?'subscribers':params.get('view')==='subscriptions'?'subscriptions':'listings');refreshListings();loadDirectoryCategories();
+  openView(submissionState.focusId||params.get('view')==='submissions'?'submissions':['subscribers','newsletter'].includes(params.get('view'))?'subscribers':params.get('view')==='subscriptions'?'subscriptions':params.get('view')==='publications'?'publications':'listings');refreshListings();loadDirectoryCategories();
 }
 function openView(name){
   currentView=name;
-  const map={listings:'listingsView',listingEditor:'listingEditorView',submissions:'submissionsView',providerAccounts:'providerAccountsView',articles:'articlesView',editor:'editorView',media:'mediaView',subscribers:'subscribersView',subscriptions:'subscriptionsView'};
+  const map={listings:'listingsView',listingEditor:'listingEditorView',submissions:'submissionsView',providerAccounts:'providerAccountsView',articles:'articlesView',editor:'editorView',media:'mediaView',subscribers:'subscribersView',subscriptions:'subscriptionsView',publications:'publicationsView'};
   Object.values(map).forEach(id=>$('#'+id).hidden=true);
   $('#'+map[name]).hidden=false;
   $$('#appView section').forEach(()=>{});
   $$('.sidebar nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===(name==='editor'?'articles':name)));
-  $('#viewTitle').textContent={listings:'Szolgáltatók',listingEditor:'Szolgáltató szerkesztése',submissions:'Beküldések',providerAccounts:'Felhasználói fiókok',articles:'Cikkek',editor:'Cikk szerkesztése',media:'Képtár',subscribers:'Hírlevél',subscriptions:'Előfizetések és fizetések'}[name];
+  $('#viewTitle').textContent={listings:'Szolgáltatók',listingEditor:'Szolgáltató szerkesztése',submissions:'Beküldések',providerAccounts:'Felhasználói fiókok',articles:'Cikkek',editor:'Cikk szerkesztése',media:'Képtár',subscribers:'Hírlevél',subscriptions:'Előfizetések és fizetések',publications:'Tagi cikkbeküldések'}[name];
   $('#newArticleBtn').hidden=!['listings','listingEditor','articles','editor'].includes(name);
   $('#newArticleBtn').textContent=['articles','editor'].includes(name)?'+ Új cikk':'+ Új szolgáltató';
   if(name==='subscriptions') window.MentalSubscriptionsAdmin?.open();
+  if(name==='publications') window.MentalPublicationsAdmin?.open();else window.MentalPublicationsAdmin?.close();
   if(name==='media') refreshMedia();
   if(name==='subscribers') window.MentalNewsletterAdmin?.open();else window.MentalNewsletterAdmin?.close();
   if(name==='submissions'){refreshSubmissions();refreshSubmissionNotifications();}

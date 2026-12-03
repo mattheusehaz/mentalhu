@@ -151,6 +151,7 @@
   byId('providerAccountBody').hidden=false;byId('providerAccountLoading').hidden=true;
   byId('providerStart').hidden=hasProfile;byId('providerEditorLink').hidden=!hasProfile;
   byId('providerCrmCard').hidden=!hasProfile;byId('providerCrmLink').hidden=!hasProfile;
+  byId('providerPublicationsCard').hidden=!hasProfile;byId('providerPublicationsLink').hidden=!hasProfile;
   byId('providerSubscriptionCard').hidden=!hasProfile;byId('providerSubscriptionCardLink').hidden=!hasProfile;
   byId('readerProviderTitle').textContent=hasProfile?'Szolgáltatói adatlapod':'Szolgáltatóként is csatlakoznál?';
   byId('providerUpgradeIntro').textContent=hasProfile?'Szerkeszd a szakmai bemutatkozásodat és az elérhetőségeidet, vagy kezeld a megkereséseidet.':'Hozd létre a szakmai adatlapodat ebben a fiókban, töltsd ki a bemutatkozásodat, és küldd be ellenőrzésre. A nyilvános megjelenéshez jóváhagyás és az új adatlapoknál havi 5 000 Ft + áfa előfizetés szükséges.';
