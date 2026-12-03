@@ -75,6 +75,17 @@ jobs:
           node --test scripts/test-provider-publications-db.cjs
         env:
           TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
+      - name: Verify eCEG invoice identity, lifecycle, private PDFs and operator data
+        run: |
+          node --check lib/operator.cjs
+          node --check lib/eceg-invoices.cjs
+          node --check lib/provider-invoice-policy.cjs
+          node --check lib/provider-invoicing.cjs
+          node --check invoice-ui.js
+          node --test scripts/test-eceg-invoices.cjs scripts/test-provider-invoice-policy.cjs scripts/test-invoice-ui.cjs
+          node --test scripts/test-provider-invoicing-db.cjs
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
       - name: Verify provider accounts, profiles and recoverable trash
         run: |
           node --check lib/provider-accounts.cjs

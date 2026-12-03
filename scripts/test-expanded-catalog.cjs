@@ -11,8 +11,26 @@ const secret=crypto.randomBytes(48).toString('hex'),adminPassword=crypto.randomB
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function req(url,options={}){return fetch(url.startsWith('http')?url:base+url,{...options,signal:AbortSignal.timeout(20000)});}
 async function read(route){const r=await req(route);assert.equal(r.status,200,route+' '+output);return r;}
-async function start(){child=spawn(process.execPath,['server.js'],{cwd:root,env:{...process.env,PORT:'18081',NODE_ENV:'test',CMS_JWT_SECRET:secret,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:adminPassword,BARION_PAYMENTS_ENABLED:'0',BARION_RECURRING_ENABLED:'0',BARION_POS_KEY:'',BARION_PIXEL_ID:''},stdio:['ignore','pipe','pipe']});child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>output+=x);for(let i=0;i<100;i++){assert.equal(child.exitCode,null,output);try{const r=await req('/health/ready');if(r.ok)return r.json();}catch{}await wait(200);}throw Error('Server never ready: '+output);}
+async function start(){child=spawn(process.execPath,['server.js'],{cwd:root,env:{...process.env,PORT:'18081',NODE_ENV:'test',CMS_JWT_SECRET:secret,CMS_ADMIN_EMAIL:'admin@example.test',CMS_ADMIN_PASSWORD:adminPassword,BARION_PAYMENTS_ENABLED:'0',BARION_RECURRING_ENABLED:'0',BARION_POS_KEY:'',BARION_PIXEL_ID:'',ECEG_API_KEY:'',ECEG_COMPANY_ID:'',ECEG_INVOICING_ENABLED:'0'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>output+=x);for(let i=0;i<100;i++){assert.equal(child.exitCode,null,output);try{const r=await req('/health/ready');if(r.ok)return r.json();}catch{}await wait(200);}throw Error('Server never ready: '+output);}
 async function stop(){if(child&&child.exitCode===null){const done=once(child,'exit');child.kill('SIGTERM');await Promise.race([done,wait(2000)]);if(child.exitCode===null)child.kill('SIGKILL');}}
+async function invoicingWiringTests(session){
+ const id=crypto.randomUUID(),baseRoute='/api/admin/provider-invoicing';
+ for(const route of [baseRoute,'/api/provider/invoices/subscription/'+id+'/pdf','/api/admin/provider-invoices/subscription/'+id+'/pdf'])assert.equal((await req(route)).status,401,route+' requires authentication');
+ const overviewResponse=await req(baseRoute,{headers:{Cookie:session}});assert.equal(overviewResponse.status,200);
+ assert.match(overviewResponse.headers.get('cache-control')||'',/private.*no-store/);
+ const overview=await overviewResponse.json();assert.equal(overview.configuration.configured,false);assert.equal(overview.configuration.enabled,false);assert.equal(overview.activation.active,false);
+ assert(!JSON.stringify(overview).includes('key_fingerprint'));assert(!JSON.stringify(overview).includes('ciphertext'));
+ for(const action of ['connection/check','activate','deactivate','jobs/'+id+'/retry']){
+  const response=await req(baseRoute+'/'+action,{method:'POST',headers:{Cookie:session,'Content-Type':'application/json',Origin:base},body:'{}'});
+  assert.equal(response.status,403,action+' requires a valid CSRF token');
+ }
+ assert.equal((await req('/api/admin/provider-invoices/subscription/'+id+'/pdf',{headers:{Cookie:session}})).status,404);
+ assert.equal((await req('/lib/eceg-invoices.cjs')).status,404);
+ assert.equal((await req('/migrations/026_provider_invoicing.sql')).status,404);
+ for(const asset of ['/invoice-ui.js','/invoice-ui.css'])assert.equal((await req(asset)).status,200);
+ assert.equal((await db.query('SELECT count(*)::int AS n FROM provider_invoice_rollouts')).rows[0].n,0,'Read-only probes do not activate invoicing');
+ console.log('INVOICING_HTTP_OK: actual routes, admin auth, CSRF, private responses, source protection, opt-in and no real API calls.');
+}
 async function publicationWiringTests(session){
  const draftIds=[],marker='publication-http-'+crypto.randomBytes(8).toString('hex');
  const adminRequest=(method,data)=>({method,headers:{'Content-Type':'application/json',Cookie:session,Origin:base},...(data===undefined?{}:{body:JSON.stringify(data)})});
@@ -74,6 +92,7 @@ async function catalogTests(){
  assert.equal((await req('/api/admin/contact/inquiries')).status,401);
  const login=await req('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'admin@example.test',password:adminPassword})});assert.equal(login.status,200);const session=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');assert.equal((await req('/api/admin/contact/settings',{headers:{Cookie:session}})).status,200);assert.equal((await req('/api/admin/directory/listings',{headers:{Cookie:session}})).status,200);
  await publicationWiringTests(session);
+ await invoicingWiringTests(session);
  const profile=first.items[0],publicApi=await(await read('/api/public/listings/'+profile.slug)).json();assert(!('admin_notes'in publicApi));assert(!('email_source_url'in publicApi));
  const sample=(await db.query('SELECT id,name FROM directory_listings ORDER BY id LIMIT 1')).rows[0];
  await db.query('UPDATE directory_listings SET name=$1 WHERE id=$2',[sample.name+' CI-EDIT',sample.id]);await stop();const restarted=await start();assert.equal(restarted.listings,health.listings);assert.equal((await db.query('SELECT name FROM directory_listings WHERE id=$1',[sample.id])).rows[0].name,sample.name+' CI-EDIT');await db.query('UPDATE directory_listings SET name=$1 WHERE id=$2',[sample.name,sample.id]);

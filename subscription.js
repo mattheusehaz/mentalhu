@@ -42,10 +42,7 @@
   }
   function stopPolling(){if(state.pollTimer)clearTimeout(state.pollTimer);state.pollTimer=null;}
   function invoiceLinks(p) {
-    const link=(value,label)=>{try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!url.password)return '<a href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+'</a>';}catch{}return esc(label);};
-    const invoice=p.invoice_number?link(p.invoice_url,p.invoice_number):p.environment==='sandbox'?'Tesztfizetés':p.status==='succeeded'?'Kiállításra vár':'–';
-    const credit=p.credit_note_number?'<small>'+link(p.credit_note_url,'Jóváírás: '+p.credit_note_number)+'</small>':p.invoice_status==='credit_required'?'<small>Jóváírásra vár</small>':'';
-    return invoice+credit;
+    return window.MentalInvoiceUI?window.MentalInvoiceUI.paymentCell(p):esc(p.invoice_number||'A számla állapotához frissítsd az oldalt.');
   }
   function paymentRows(payments) {
     const target=$('subscriptionPayments');
@@ -103,7 +100,7 @@
     const returned=payments.find(p=>[p.id,p.payment_id,p.barion_payment_id].filter(Boolean).some(id=>String(id).replace(/-/g,'').toLowerCase()===state.returnId.replace(/-/g,'').toLowerCase()));
     $('subscriptionPending').hidden=!pending;
     if(pending){
-      $('subscriptionPendingText').textContent=pending.status==='manual_review'?'A fizetés egyeztetést igényel. Kérjük, írj az info@proptechdigital.com címre a fizetési azonosítóval. Újabb terhelés helyett először ezt ellenőrizzük.':pending.status==='uncertain'?'A fizetési szolgáltató válasza még nem egyértelmű. Ellenőrizzük a tranzakciót; ez idő alatt ne indíts újabb fizetést.':'A fizetés folyamatban van, vagy a Barion végleges visszaigazolására várunk.';
+      $('subscriptionPendingText').textContent=pending.status==='manual_review'?'A fizetés egyeztetést igényel. Kérjük, keresd az ügyfélszolgálatot az Impresszumban megadott elérhetőségen, a fizetési azonosítóval. Újabb terhelés helyett először ezt ellenőrizzük.':pending.status==='uncertain'?'A fizetési szolgáltató válasza még nem egyértelmű. Ellenőrizzük a tranzakciót; ez idő alatt ne indíts újabb fizetést.':'A fizetés folyamatban van, vagy a Barion végleges visszaigazolására várunk.';
       const url=gatewayUrl(pending.gateway_url||data.gateway_url);
       $('subscriptionResume').hidden=!url||pending.status==='manual_review'||pending.status==='uncertain';
       if(url)$('subscriptionResume').href=url;else $('subscriptionResume').removeAttribute('href');

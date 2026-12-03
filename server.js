@@ -188,7 +188,7 @@ async function migrate() {
   const parts = [0,1,2,3].map(i => fs.readFileSync(path.join(ROOT, 'migrations', '004_directory_expansion.sql.gz.b64.part' + i), 'utf8').trim());
   steps.push({ name: '004_directory_expansion', sql: zlib.gunzipSync(Buffer.from(parts.join(''), 'base64'), { maxOutputLength: 5 * 1024 * 1024 }).toString('utf8') });
   steps.push({ name: '005_restore_import_category_links.sql', sql: fs.readFileSync(path.join(ROOT, 'migrations', '005_restore_import_category_links.sql'), 'utf8') });
-  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql','025_provider_publications.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
+  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql','025_provider_publications.sql','026_provider_invoicing.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
   const client = await pool.connect();
   let locked = false;
   try {
@@ -275,21 +275,32 @@ const providerAccounts = require('./lib/provider-accounts.cjs').createProviderAc
 });
 providerAccounts.register(app);
 providerAccounts.start();
+const providerInvoicing=require('./lib/provider-invoicing.cjs').createProviderInvoicingService({
+  pool,dbState,auth,accounts:providerAccounts,audit,env:process.env,
+  secret:crypto.createHmac('sha256',JWT_SECRET).update('mental-provider-invoicing-v1').digest('hex'),
+  datePolicy:require('./lib/provider-invoice-policy.cjs').invoiceDatePolicy,
+  billingReaders:{
+    subscription:(id,client)=>providerSubscriptions.invoiceBilling(id,client),
+    publication:(id,client)=>providerPublications.invoiceBilling(id,client)
+  }
+});
 const providerSubscriptions=require('./lib/provider-subscriptions.cjs').createProviderSubscriptionService({
-  pool,dbState,auth,accounts:providerAccounts,mailer:providerMailer,audit,
+  pool,dbState,auth,accounts:providerAccounts,mailer:providerMailer,audit,invoicing:providerInvoicing,
   secret:crypto.createHmac('sha256',JWT_SECRET).update('mental-provider-subscriptions-v1').digest('hex'),
   baseUrl:process.env.MENTAL_PUBLIC_URL||'https://mental.hu',env:process.env
 });
 providerSubscriptions.register(app);
 providerSubscriptions.start();
-require('./lib/provider-billing-admin.cjs').createProviderBillingAdmin({pool,dbState,auth,accounts:providerAccounts,audit}).register(app);
+require('./lib/provider-billing-admin.cjs').createProviderBillingAdmin({pool,dbState,auth,accounts:providerAccounts,audit,invoicing:providerInvoicing}).register(app);
 const providerPublications=require('./lib/provider-publications.cjs').createProviderPublicationService({
-  pool,dbState,auth,accounts:providerAccounts,mailer:providerMailer,audit,
+  pool,dbState,auth,accounts:providerAccounts,mailer:providerMailer,audit,invoicing:providerInvoicing,
   secret:crypto.createHmac('sha256',JWT_SECRET).update('mental-provider-publications-v1').digest('hex'),
   baseUrl:process.env.MENTAL_PUBLIC_URL||'https://mental.hu',env:process.env
 });
 providerPublications.register(app);
 providerPublications.start();
+providerInvoicing.register(app);
+providerInvoicing.start();
 const submissionNotifications=require('./lib/submission-notifications.cjs').createSubmissionNotificationService({
   pool,dbState,auth,audit,accounts:providerAccounts,mailer:providerMailer,baseUrl:process.env.MENTAL_PUBLIC_URL||'https://mental.hu'
 });

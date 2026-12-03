@@ -35,7 +35,7 @@ Az admin előfizetésoldala csak a konfiguráltság tényét mutatja, titkos ér
 
 ### Az elfogadóhelyen elvégzendő lépések
 
-1. Az üzemeltető, **Proptech Digital Investment Zrt.** saját Barion-üzleti fiókjában létre kell hozni vagy a MENTÁL.hu-hoz kell rendelni az elfogadóhelyet.
+1. Az üzemeltető, **Technokrats Kft.** saját Barion-üzleti fiókjában létre kell hozni vagy a MENTÁL.hu-hoz kell rendelni az elfogadóhelyet.
 2. A fizetési célhoz a havi ismétlődő, fix összegű előfizetést kell feltüntetni, és az ismétlődő fizetést a Barionnal külön engedélyeztetni kell.
 3. Az elfogadóhely ellenőrzéséhez elérhető nyilvános oldalak: `/szolgaltatoi-elofizetes`, `/aszf`, `/fizetesi-tajekoztato`, `/fizetesi-adatkezeles`, `/impresszum`. A tényleges checkout belépés után `/fiokom/elofizetes`.
 4. A sandbox környezetben tesztelni kell sikeres, megszakított és lejárt fizetést, visszahívást, felhasználói visszatérést, megújulást és lemondást. Tesztfizetés nem hoz létre éles megjelenési jogosultságot és éles számlakészítési feladatot.
@@ -74,11 +74,13 @@ Kézi ellenőrzéskor a Barion üzleti felületén a saját megrendelési azonos
 
 ## Számlázás és visszatérítés
 
-A Barion fizetési szolgáltató, nem a MENTÁL.hu számlázója. Minden sikeres éles terheléshez egyszeri, a fizetési pillanat számlázási adatait tartalmazó **számlakészítési feladat** keletkezik. A rendszer nem állít ki NAV-kompatibilis számlát önállóan, és nem nevezi számlának a fizetési visszaigazolást.
+A Barion a fizetést kezeli. A MENTÁL.hu üzemeltetője és számlakibocsátója **Technokrats Kft.**, adószáma **14536472-2-41**. Az elfogadóhelyet és a pénzfogadó Barion-üzleti fiókot ehhez a céghez kell beállítani; a domain átvezetése önmagában nem módosítja a Barion kereskedői szerződését.
 
-Az admin a számlázási feladat alapján a meglévő számlázójában kiállítja és a szolgáltatónak elküldi a számlát, majd a számlaszámot és az eredeti számla HTTPS-hivatkozását rögzíti. A szolgáltató a fiókjában eléri a rögzített számla adatait és hivatkozását. A későbbi számlázóintegráció külön fejlesztés, a mostani integráció nem tételez fel Billingo-, Számlázz.hu- vagy más API-kulcsot.
+Minden sikeres éles terheléshez egyszeri, a fizetéskor rögzített számlázási adatokat tartalmazó számlázási feladat keletkezik. A havi előfizetéshez az eCÉG-integráció állítja ki a számlát, ha a kapcsolat ellenőrzött és az adminban aktiválták. Az aktiválás előtti, tesztkörnyezetben történt, már kézzel számlázott vagy visszatérítéssel érintett tételeket nem számlázza újra automatikusan.
 
-A visszatérítést a jogosult üzemeltető a Barion elfogadóhelyén kezdeményezheti. A webhook és az időszakos ellenőrzés felismeri a sikeres visszatérítési tranzakciót / visszacsökkent teljes összeget. Teljes visszatérítésnél megszünteti az érintett fizetés jogosultságát, az ugyanahhoz a felhatalmazáshoz tartozó automatikus megújulást leállítja és jóváíró bizonylati feladatot jelez. Részleges visszatérítésnél a kifizetett megjelenési időszak megmarad, és adminisztratív ellenőrzési/jóváírási feladat keletkezik. A jóváírás száma és hivatkozása külön mezőben marad, az eredeti számlaszám és számlahivatkozás nem íródik felül. A visszatérített fizetés új callbacktől nem aktiválódik újra.
+Az eCÉG állapota és a NAV-visszaigazolás külön látható. A kiállított számla PDF-je csak a fizető saját fiókjából vagy az adminból tölthető le. A normál számla és a jóváíró bizonylat külön marad. Az eCÉG API-n nincs számla-e-mail-küldés, sztornó vagy jóváírás; az integráció ilyet nem ígér. Kézi számlázásnál az admin a ténylegesen kiállított bizonylatot és annak HTTPS-hivatkozását rögzíti.
+
+A kapcsolat beállítása, aktiválása, hibakezelése és a cikkdíjak előlegkezelési korlátja: [ECEG.md](ECEG.md).
 
 ## Végpontok
 
