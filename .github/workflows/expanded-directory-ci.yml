@@ -110,6 +110,20 @@ jobs:
           node --test scripts/test-provider-photos-db.cjs
         env:
           TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
+      - name: Verify visual article editing, homepage positions and research source registry
+        run: |
+          npm run build:article-editor
+          git diff --exit-code -- admin/article-editor.js admin/ARTICLE_EDITOR_LICENSES.txt
+          node --check lib/article-homepage.cjs
+          node --check lib/article-rich-text.cjs
+          node --check lib/article-sources.cjs
+          node --check admin/article-sources.js
+          node --test scripts/test-article-homepage.cjs scripts/test-article-rich-text.cjs scripts/test-article-sources.cjs
+          node scripts/test-article-rich-text-db.cjs
+          node scripts/test-editorial-admin-db.cjs
+          node scripts/test-article-sources-db.cjs
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
       - name: Verify every public page and private inquiry lifecycle
         run: node scripts/test-expanded-catalog.cjs
       - name: Verify reader accounts, private ratings and provider CRM
@@ -131,7 +145,8 @@ jobs:
           node --check lib/newsletter-views.cjs
           node --check newsletter.js
           node --check admin/newsletter.js
-          node --test scripts/test-newsletter.cjs
+          node --test scripts/test-newsletter.cjs scripts/test-newsletter-import.cjs
+          node scripts/test-newsletter-import-db.cjs
           node --test scripts/test-newsletter-db.cjs
         env:
           TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test

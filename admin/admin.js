@@ -14,24 +14,24 @@ async function api(url,opts={}){
   if(!r.ok) {const error=new Error(data.error||data||'Hiba történt');error.status=r.status;error.code=data.code;throw error;}
   return data;
 }
-function showLogin(){ window.MentalProviderPhotosAdmin?.reset();window.MentalPublicationsAdmin?.reset();window.MentalSubscriptionsAdmin?.reset();window.MentalNewsletterAdmin?.reset();$('#loginView').hidden=false; $('#appView').hidden=true;providerAdminCsrf='';clearTimeout(submissionState.poll); }
+function showLogin(){ window.MentalArticleEditor?.reset();window.MentalArticleSourcesAdmin?.reset();window.MentalProviderPhotosAdmin?.reset();window.MentalPublicationsAdmin?.reset();window.MentalSubscriptionsAdmin?.reset();window.MentalNewsletterAdmin?.reset();$('#loginView').hidden=false; $('#appView').hidden=true;providerAdminCsrf='';clearTimeout(submissionState.poll); }
 function showApp(me){
   $('#loginView').hidden=true;$('#appView').hidden=false;$('#userLabel').textContent=me.email||'';
   const params=new URL(window.location.href).searchParams,linked=params.get('submission')||'';
   submissionState.focusId=/^[1-9]\d{0,18}$/.test(linked)&&BigInt(linked)<=9223372036854775807n?linked:'';
   submissionState.locateLinked=!!submissionState.focusId;
   if(submissionState.focusId){submissionState.trash=false;submissionState.page=1;$('#submissionSearch').value='';$('#submissionStatusFilter').value='';}
-  openView(submissionState.focusId||params.get('view')==='submissions'?'submissions':['subscribers','newsletter'].includes(params.get('view'))?'subscribers':params.get('view')==='subscriptions'?'subscriptions':params.get('view')==='publications'?'publications':'listings');refreshListings();loadDirectoryCategories();
+  openView(submissionState.focusId||params.get('view')==='submissions'?'submissions':['subscribers','newsletter'].includes(params.get('view'))?'subscribers':params.get('view')==='subscriptions'?'subscriptions':params.get('view')==='publications'?'publications':params.get('view')==='articleSources'?'articleSources':params.get('view')==='articles'?'articles':'listings');refreshListings();loadDirectoryCategories();
 }
 function openView(name){
   currentView=name;
   if(name!=='listingEditor')window.MentalProviderPhotosAdmin?.reset();
-  const map={listings:'listingsView',listingEditor:'listingEditorView',submissions:'submissionsView',providerAccounts:'providerAccountsView',articles:'articlesView',editor:'editorView',media:'mediaView',subscribers:'subscribersView',subscriptions:'subscriptionsView',publications:'publicationsView'};
+  const map={listings:'listingsView',listingEditor:'listingEditorView',submissions:'submissionsView',providerAccounts:'providerAccountsView',articles:'articlesView',articleSources:'articleSourcesView',editor:'editorView',media:'mediaView',subscribers:'subscribersView',subscriptions:'subscriptionsView',publications:'publicationsView'};
   Object.values(map).forEach(id=>$('#'+id).hidden=true);
   $('#'+map[name]).hidden=false;
   $$('#appView section').forEach(()=>{});
   $$('.sidebar nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===(name==='editor'?'articles':name)));
-  $('#viewTitle').textContent={listings:'Szolgáltatók',listingEditor:'Szolgáltató szerkesztése',submissions:'Beküldések',providerAccounts:'Felhasználói fiókok',articles:'Cikkek',editor:'Cikk szerkesztése',media:'Képtár',subscribers:'Hírlevél',subscriptions:'Előfizetések és fizetések',publications:'Tagi cikkbeküldések'}[name];
+  $('#viewTitle').textContent={listings:'Szolgáltatók',listingEditor:'Szolgáltató szerkesztése',submissions:'Beküldések',providerAccounts:'Felhasználói fiókok',articles:'Cikkek',articleSources:'Cikkforrások',editor:'Cikk szerkesztése',media:'Képtár',subscribers:'Hírlevél',subscriptions:'Előfizetések és fizetések',publications:'Tagi cikkbeküldések'}[name];
   $('#newArticleBtn').hidden=!['listings','listingEditor','articles','editor'].includes(name);
   $('#newArticleBtn').textContent=['articles','editor'].includes(name)?'+ Új cikk':'+ Új szolgáltató';
   if(name==='subscriptions') window.MentalSubscriptionsAdmin?.open();
@@ -42,6 +42,8 @@ function openView(name){
   else clearTimeout(submissionState.poll);
   if(name==='providerAccounts') refreshProviderAccounts();
   if(name==='articles') refreshArticles();
+  if(name==='articleSources') window.MentalArticleSourcesAdmin?.open();else window.MentalArticleSourcesAdmin?.close();
+  if(name==='editor') window.MentalArticleEditor?.init();
 }
 function esc(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]))}
 
@@ -235,15 +237,35 @@ async function refreshArticles(){
 function renderArticles(){
   const q=$('#articleSearch').value.toLowerCase(), st=$('#statusFilter').value;
   const rows=articles.filter(a=>(!q||a.title.toLowerCase().includes(q)||(a.category||'').toLowerCase().includes(q))&&(!st||a.status===st));
-  $('#articleTable').innerHTML=`<table class="table"><thead><tr><th>CÍM</th><th>TÉMA</th><th>STÁTUSZ</th><th>FRISSÍTVE</th><th></th></tr></thead><tbody>${rows.map(a=>`<tr><td><a href="#" class="article-link" data-edit="${a.id}">${esc(a.title)}</a></td><td>${esc(a.category)}</td><td><span class="badge ${a.status==='published'?'published':''}">${a.status==='published'?'Publikált':'Piszkozat'}</span></td><td>${new Date(a.updated_at).toLocaleString('hu-HU')}</td><td>${a.status==='published'?'<a target="_blank" href="/cikk/'+encodeURIComponent(a.slug)+'">Megnyitás ↗</a>':''}</td></tr>`).join('')}</tbody></table>`;
+  $('#articleTable').innerHTML=`<table class="table"><thead><tr><th>CÍM</th><th>TÉMA</th><th>STÁTUSZ</th><th>CÍMLAPI HELY</th><th>FRISSÍTVE</th><th></th></tr></thead><tbody>${rows.map(a=>`<tr><td><a href="#" class="article-link" data-edit="${a.id}">${esc(a.title)}</a></td><td>${esc(a.category)}</td><td><span class="badge ${a.status==='published'?'published':''}">${a.status==='published'?'Publikált':'Piszkozat'}</span></td><td><select class="homepage-position-select" data-home-position-article="${a.id}" aria-label="Címlapi hely: ${esc(a.title)}" ${a.status!=='published'?'disabled':''}>${homepageOptions(a.homepage_position)}</select></td><td>${new Date(a.updated_at).toLocaleString('hu-HU')}</td><td>${a.status==='published'?'<a target="_blank" rel="noopener" href="/cikk/'+encodeURIComponent(a.slug)+'">Megnyitás ↗</a>':''}</td></tr>`).join('')}</tbody></table>`;
   $$('[data-edit]').forEach(x=>x.addEventListener('click',e=>{e.preventDefault();editArticle(x.dataset.edit)}));
+  updateHomepageHint();
 }
+function homepageOptions(selected){
+  return [['','Automatikus'],['1','1. Fő anyag'],...['2','3','4','5'].map(p=>[p,p+'. Most a magazinban'])].map(([value,label])=>'<option value="'+value+'"'+(String(selected||'')===value?' selected':'')+'>'+label+'</option>').join('');
+}
+function updateHomepageHint(){
+  const position=Number($('#homepagePosition').value),id=$('#articleId').value;
+  const previous=articles.find(a=>Number(a.homepage_position)===position&&String(a.id)!==id);
+  $('#homepagePositionHint').textContent=!position?'Automatikus sorrend: a cikk megjelenési ideje alapján kerül a címlapra.':
+    'Mentés után a címlap '+position+'. helyén marad.'+(previous?' Az eddig itt lévő „'+previous.title+'” visszakerül az automatikus sorrendbe.':' A rögzítés a cikk publikálásakor érvényes.');
+}
+$('#articleTable').addEventListener('change',async event=>{
+  const select=event.target.closest('[data-home-position-article]');if(!select)return;
+  const message=$('#articlePlacementMessage');message.textContent='Címlapi hely mentése…';message.className='msg';select.disabled=true;
+  try{
+    const token=await ensureProviderAdminCsrf();
+    const result=await api('/api/admin/articles/'+encodeURIComponent(select.dataset.homePositionArticle)+'/home-position',{method:'PATCH',headers:{'X-Provider-CSRF':token},body:JSON.stringify({homepage_position:select.value?Number(select.value):null})});
+    await refreshArticles();
+    message.textContent=result.homepage_position?'A cikk a címlap '+result.homepage_position+'. helyén rögzítve.'+(result.replaced_article_id?' Az előző cikk visszakerült az automatikus sorrendbe.':''):'A rögzítést feloldottuk. A cikk az automatikus sorrendben jelenik meg.';message.className='msg ok';
+  }catch(error){if(error.status===403)providerAdminCsrf='';message.textContent=error.message;message.className='msg error';renderArticles();}
+});
 $('#articleSearch').addEventListener('input',renderArticles); $('#statusFilter').addEventListener('change',renderArticles);
 
 function resetEditor(){
   articleMetadata={hero_image_path:null,sources:[]}; savedArticleStatus='draft';
-  $('#articleForm').reset(); $('#category').value='Mentális egészség'; $('#articleId').value=''; $('#authorName').value='MENTÁL.hu'; $('#status').value='draft'; $('#deleteArticleBtn').hidden=true; $('#editorMsg').textContent=''; $('#editorMsg').className='msg';
-  updateArticleLinks(); updateArticleStatus(); updateHeroPreview(); renderArticleSources();
+  $('#articleForm').reset(); window.MentalArticleEditor?.reset(); $('#homepagePosition').value=''; $('#category').value='Mentális egészség'; $('#articleId').value=''; $('#authorName').value='MENTÁL.hu'; $('#status').value='draft'; $('#deleteArticleBtn').hidden=true; $('#editorMsg').textContent=''; $('#editorMsg').className='msg';
+  updateArticleLinks(); updateArticleStatus(); updateHeroPreview(); renderArticleSources(); updateHomepageHint();
 }
 async function editArticle(id){
   const a=await api('/api/admin/articles/'+encodeURIComponent(id)); openView('editor');
@@ -252,10 +274,10 @@ async function editArticle(id){
   if(!Array.from($('#category').options).some(option=>option.value===category)){
     const option=document.createElement('option'); option.value=category; option.textContent=category; $('#category').append(option);
   }
-  $('#articleId').value=a.id; $('#title').value=a.title; $('#slug').value=a.slug; $('#category').value=category; $('#excerpt').value=a.excerpt||''; $('#contentHtml').value=a.content_html||''; $('#authorName').value=a.author_name||'MENTÁL.hu'; $('#heroImageId').value=a.hero_image_id||''; $('#heroImageAlt').value=a.hero_image_alt||''; $('#seoTitle').value=a.seo_title||''; $('#seoDescription').value=a.seo_description||''; $('#status').value=a.status||'draft'; $('#featured').checked=!!a.featured; $('#deleteArticleBtn').hidden=false; $('#editorMsg').textContent=''; $('#editorMsg').className='msg';
-  updateArticleLinks(); updateArticleStatus(); updateHeroPreview(); renderArticleSources();
+  $('#articleId').value=a.id; $('#title').value=a.title; $('#slug').value=a.slug; $('#category').value=category; $('#excerpt').value=a.excerpt||''; $('#contentHtml').value=a.content_html||''; $('#authorName').value=a.author_name||'MENTÁL.hu'; $('#heroImageId').value=a.hero_image_id||''; $('#heroImageAlt').value=a.hero_image_alt||''; $('#seoTitle').value=a.seo_title||''; $('#seoDescription').value=a.seo_description||''; $('#status').value=a.status||'draft'; $('#featured').checked=!!a.featured; $('#homepagePosition').value=a.homepage_position || ''; window.MentalArticleEditor?.set(a); $('#deleteArticleBtn').hidden=false; $('#editorMsg').textContent=''; $('#editorMsg').className='msg';
+  updateArticleLinks(); updateArticleStatus(); updateHeroPreview(); renderArticleSources(); updateHomepageHint();
 }
-function payload(){return{title:$('#title').value,slug:$('#slug').value,category:$('#category').value,excerpt:$('#excerpt').value,content_html:$('#contentHtml').value,author_name:$('#authorName').value,hero_image_id:$('#heroImageId').value||null,hero_image_path:articleMetadata.hero_image_path,hero_image_alt:$('#heroImageAlt').value,sources:articleMetadata.sources,status:$('#status').value,featured:$('#featured').checked,seo_title:$('#seoTitle').value,seo_description:$('#seoDescription').value}}
+function payload(){return{title:$('#title').value,slug:$('#slug').value,category:$('#category').value,...(window.MentalArticleEditor?.get() || {excerpt:$('#excerpt').value,content_html:$('#contentHtml').value}),homepage_position:$('#homepagePosition').value?Number($('#homepagePosition').value):null,author_name:$('#authorName').value,hero_image_id:$('#heroImageId').value||null,hero_image_path:articleMetadata.hero_image_path,hero_image_alt:$('#heroImageAlt').value,sources:articleMetadata.sources,status:$('#status').value,featured:$('#featured').checked,seo_title:$('#seoTitle').value,seo_description:$('#seoDescription').value}}
 function updateArticleLinks(){
   const id=$('#articleId').value, link=$('#previewArticleLink'); link.hidden=!id;
   if(id)link.href='/api/admin/articles/'+encodeURIComponent(id)+'/preview'; else link.removeAttribute('href');
@@ -265,17 +287,19 @@ function updateArticleStatus(){
   $('#articleSaveBtn').textContent=published?(savedArticleStatus==='published'?'Publikált cikk mentése':'Mentés és publikálás'):'Piszkozat mentése';
   $('#articleStatusNote').textContent=published?'Mentés után a cikk nyilvánosan olvasható lesz a Cikkek oldalon, és megjelenik a főoldal friss tartalmai között.':'A piszkozatot csak a bejelentkezett szerkesztők láthatják.';
 }
-$('#status').addEventListener('change',updateArticleStatus);
+$('#status').addEventListener('change',()=>{if($('#status').value==='draft')$('#homepagePosition').value='';updateArticleStatus();updateHomepageHint();});
+$('#homepagePosition').addEventListener('change',updateHomepageHint);
 $('#articleForm').addEventListener('submit',async e=>{
   e.preventDefault(); const id=$('#articleId').value,msg=$('#editorMsg'),button=$('#articleSaveBtn'); if(button.disabled)return; button.disabled=true; msg.textContent='Mentés…';msg.className='msg';
   try{
-    const a=await api(id?'/api/admin/articles/'+encodeURIComponent(id):'/api/admin/articles',{method:id?'PUT':'POST',body:JSON.stringify(payload())});
-    $('#articleId').value=a.id; $('#slug').value=a.slug; $('#deleteArticleBtn').hidden=false; savedArticleStatus=a.status; $('#status').value=a.status;
+    const token=await ensureProviderAdminCsrf();
+    const a=await api(id?'/api/admin/articles/'+encodeURIComponent(id):'/api/admin/articles',{method:id?'PUT':'POST',headers:{'X-Provider-CSRF':token},body:JSON.stringify(payload())});
+    $('#articleId').value=a.id; $('#slug').value=a.slug; $('#deleteArticleBtn').hidden=false; savedArticleStatus=a.status; $('#status').value=a.status; $('#homepagePosition').value=a.homepage_position || ''; window.MentalArticleEditor?.set(a);
     articleMetadata={hero_image_path:a.hero_image_path||null,sources:Array.isArray(a.sources)?a.sources:[]};
-    updateArticleLinks(); updateArticleStatus(); updateHeroPreview(); renderArticleSources();
-    msg.textContent=a.status==='published'?'A cikk publikálva. A Cikkek oldal és a főoldal automatikusan frissül.':'A piszkozat elmentve. A cikk még nem nyilvános.'; msg.className='msg ok';
+    updateArticleLinks(); updateArticleStatus(); updateHeroPreview(); renderArticleSources(); updateHomepageHint();
+    msg.textContent=a.status==='published'?'A cikk publikálva.'+(a.homepage_position?' A címlap '+a.homepage_position+'. helyén rögzítve.':' A címlapon az automatikus sorrend érvényes.')+(a.replaced_article_id?' Az előző cikk visszakerült az automatikus sorrendbe.':''):'A piszkozat elmentve. A cikk még nem nyilvános.'; msg.className='msg ok';
     refreshArticles().catch(()=>{});
-  }catch(err){msg.textContent=err.message;msg.className='msg error'}finally{button.disabled=false}
+  }catch(err){if(err.status===403)providerAdminCsrf='';msg.textContent=err.message;msg.className='msg error'}finally{button.disabled=false}
 });
 $('#deleteArticleBtn').addEventListener('click',async()=>{
   const id=$('#articleId').value;if(!id||!confirm('Biztosan törlöd ezt a cikket?'))return;

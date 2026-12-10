@@ -241,6 +241,35 @@ async function main(){
   assert((await adminPage.locator('#newsletterCampaignDetails').textContent()).includes('1'),'Campaign details show the selected article count');
   await adminPage.keyboard.press('Escape');
   await adminPage.locator('#newsletterCampaignDialog').waitFor({state:'hidden'});
+
+  // Real file/paste import flows use a preview and explicit commit, without mail.
+  const importEmail='import-pending-'+suffix+'@example.test',activeImportEmail='import-active-'+suffix+'@example.test';
+  const importJobsBefore=(await db.query('SELECT count(*)::int AS n FROM newsletter_mail_jobs')).rows[0].n;
+  const importCsv='\ufeffNév;E-mail-cím;Megjegyzés\r\nImport Olvasó;'+importEmail+';"Első sor\nMásodik sor"\r\nMásolat;'+importEmail.toUpperCase()+';Ismétlés\r\nLeiratkozott;'+subscriberEmail+';Ne aktiváld\r\nHibás;nincs-email;Hibás cím\r\n';
+  await adminPage.locator('#newsletterImportFile').setInputFiles({name:'hirlevel.csv',mimeType:'text/csv',buffer:Buffer.from(importCsv,'utf8')});
+  await until(async()=>(await adminPage.locator('#newsletterImportText').inputValue()).includes(importEmail),'CSV file loaded');
+  const importPreview=await perform(adminPage,'POST','/api/admin/newsletter/import/preview',()=>adminPage.locator('#newsletterImportPreviewButton').click());
+  assert.equal(importPreview.summary.new,1);assert.equal(importPreview.summary.duplicate,1);assert.equal(importPreview.summary.invalid,1);assert.equal(importPreview.summary.unsubscribed,1);
+  assert(!await subscriber(importEmail),'Preview does not insert a subscriber');
+  await adminPage.locator('#newsletterImportResults').waitFor({state:'visible'});
+  await screenshot(adminPage,'newsletter-import-preview','#newsletterImportResults');
+  await adminPage.setViewportSize({width:390,height:844});
+  await screenshot(adminPage,'newsletter-import-mobile','#newsletterImportForm');
+  await adminPage.setViewportSize({width:1440,height:1080});
+  await perform(adminPage,'POST','/api/admin/newsletter/import/commit',()=>adminPage.locator('#newsletterImportCommit').click());
+  await until(async()=>!(await adminPage.locator('#newsletterImportPreviewButton').isDisabled()),'Import completed and dashboard refreshed');
+  const importedPending=await subscriber(importEmail);assert.equal(importedPending.status,'pending');assert.equal(importedPending.note,'Első sor\nMásodik sor');assert(!importedPending.confirmed_at);assert(!importedPending.import_consent_at);
+  assert.equal((await subscriber(subscriberEmail)).status,'unsubscribed','A CSV cannot reactivate an opted-out address');
+  await adminPage.locator('#newsletterImportText').fill('Név\tEmail\tMegjegyzés\nAktív Import\t'+activeImportEmail+'\tCsak adminnak');
+  await adminPage.locator('#newsletterImportMode').selectOption('active');
+  const activePreview=await perform(adminPage,'POST','/api/admin/newsletter/import/preview',()=>adminPage.locator('#newsletterImportPreviewButton').click());
+  assert.equal(activePreview.delimiter,'\t');assert.equal(activePreview.summary.new,1);
+  assert.equal(await adminPage.locator('#newsletterImportCommit').isDisabled(),true,'Active import requires the existing-consent attestation');
+  await adminPage.locator('#newsletterImportConsent').check();
+  await perform(adminPage,'POST','/api/admin/newsletter/import/commit',()=>adminPage.locator('#newsletterImportCommit').click());
+  await until(async()=>!(await adminPage.locator('#newsletterImportPreviewButton').isDisabled()),'Active import completed');
+  const importedActive=await subscriber(activeImportEmail);assert.equal(importedActive.status,'active');assert(importedActive.import_consent_at);assert(!importedActive.confirmed_at);assert.deepEqual(importedActive.topics,['all']);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM newsletter_mail_jobs')).rows[0].n,importJobsBefore,'Import sends no confirmation or test messages');
   await adminPage.setViewportSize({width:390,height:844});
   await screenshot(adminPage,'newsletter-admin-mobile','#subscribersView');
   await adminPage.setViewportSize({width:1440,height:1080});
@@ -301,7 +330,7 @@ async function main(){
   assert.deepEqual(layoutFailures,[],'No horizontal document overflow across newsletter screenshots');
   console.log('NEWSLETTER_BROWSER_OK',JSON.stringify({homepageSignup:true,explicitConsent:true,encryptedConfirmation:true,
     explicitConfirmation:true,anonymousOverwritePrevented:true,preferences:true,scannerSafeUnsubscribe:true,
-    adminAuth:true,campaignHistory:true,subscriberSearch:true,statusFilter:true,adminUnsubscribe:true,schedulePauseResume:true,
+    adminAuth:true,campaignHistory:true,subscriberSearch:true,statusFilter:true,adminUnsubscribe:true,schedulePauseResume:true,csvAndPasteImport:true,importPreviewAndConsent:true,importOptOutProtection:true,
     publishedOnlyPreview:true,previewDoesNotSend:true,responsiveScreenshots:true,tokenUrlAndStorageSafety:true,realEmailsSent:0}));
 }
 

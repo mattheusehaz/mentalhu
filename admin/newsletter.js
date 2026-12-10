@@ -5,6 +5,7 @@
   const byId = id => document.getElementById(id);
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const state = {open:false, generation:0, page:1, pages:1, query:'', status:'', dashboard:null, csrf:'', controller:null, listController:null, listGeneration:0, mutation:false, previewBusy:false};
+  const importing = {preview:null,busy:false,mapped:false,generation:0,controller:null};
   const dateFormatter = new Intl.DateTimeFormat('hu-HU', {timeZone:'Europe/Budapest',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
   const numberFormatter = new Intl.NumberFormat('hu-HU');
   const labels = {
@@ -57,6 +58,7 @@
   function renderDashboard(data) {
     state.dashboard = data;
     state.csrf = data.csrf_token || '';
+    importButtons();
     byId('newsletterScheduleState').textContent = data.enabled ? 'Az automatikus hírlevél aktív' : 'Az automatikus hírlevél szünetel';
     byId('newsletterNextSend').textContent = data.next_send_at ? (data.enabled ? 'Következő heti időpont: ' : 'Ütemezett heti időpont: ') + date(data.next_send_at) : '';
     byId('newsletterMailReady').replaceChildren();
@@ -88,10 +90,10 @@
     byId('newsletterPrevious').disabled = state.page <= 1;
     byId('newsletterNext').disabled = state.page >= state.pages;
     const rows = Array.isArray(data.items) ? data.items : [];
-    byId('newsletterSubscribers').innerHTML = rows.length ? '<table class="table"><thead><tr><th scope="col">Név és e-mail-cím</th><th scope="col">Választott témák</th><th scope="col">Állapot</th><th scope="col">Utolsó küldés</th><th scope="col">Művelet</th></tr></thead><tbody>' + rows.map(item => {
+    byId('newsletterSubscribers').innerHTML = rows.length ? '<table class="table"><thead><tr><th scope="col">Név és e-mail-cím</th><th scope="col">Megjegyzés</th><th scope="col">Választott témák</th><th scope="col">Állapot</th><th scope="col">Utolsó küldés</th><th scope="col">Művelet</th></tr></thead><tbody>' + rows.map(item => {
       const status = item.status === 'unsubscribed' ? 'unsubscribed' : item.needs_preferences ? 'needs_preferences' : item.status;
       const topicNames = item.topic_labels || (item.topics || []).map(key => state.dashboard?.topics?.find(topic => topic.key === key)?.label || key);
-      return '<tr><td><strong>' + escape(item.name || 'Nincs megadott név') + '</strong><small>' + escape(item.email) + '</small><small>Feliratkozás: ' + escape(date(item.created_at)) + '</small></td><td>' + escape(topicNames.length ? topicNames.join(', ') : 'Még nincs témaválasztás') + '</td><td>' + badge(status) + '</td><td>' + escape(date(item.last_sent_at)) + '</td><td>' + (item.status === 'unsubscribed' ? '–' : '<button type="button" data-newsletter-unsubscribe-id="' + escape(item.id) + '" data-newsletter-email="' + escape(item.email) + '">Leiratkoztatás</button>') + '</td></tr>';
+      return '<tr><td><strong>' + escape(item.name || 'Nincs megadott név') + '</strong><small>' + escape(item.email) + '</small><small>Feliratkozás: ' + escape(date(item.created_at)) + '</small></td><td class="newsletter-note">' + escape(item.note || '–') + '</td><td>' + escape(topicNames.length ? topicNames.join(', ') : 'Még nincs témaválasztás') + '</td><td>' + badge(status) + (item.import_consent_at && !item.confirmed_at ? '<small>Importált hozzájárulás: ' + escape(date(item.import_consent_at)) + '</small>' : '') + '</td><td>' + escape(date(item.last_sent_at)) + '</td><td>' + (item.status === 'unsubscribed' ? '–' : '<button type="button" data-newsletter-unsubscribe-id="' + escape(item.id) + '" data-newsletter-email="' + escape(item.email) + '">Leiratkoztatás</button>') + '</td></tr>';
     }).join('') + '</tbody></table>' : empty('A megadott feltételekkel nincs feliratkozó.');
   }
   function renderCampaigns(items) {
@@ -148,6 +150,108 @@
       if (error.name !== 'AbortError' && dialog.dataset.campaignId === id) byId('newsletterCampaignDetails').textContent = error.message;
     }
   }
+  const importPanel = document.createElement('section');
+  importPanel.className = 'newsletter-admin-section newsletter-admin-import';
+  importPanel.setAttribute('aria-labelledby','newsletterImportTitle');
+  importPanel.innerHTML = `<h3 id="newsletterImportTitle">Címzettek importálása</h3>
+    <p>Név, e-mail-cím és belső megjegyzés importálása CSV-fájlból vagy egy táblázatból bemásolva. Egyszerre legfeljebb 1000 sor, 512 KB. <a href="/api/admin/newsletter/import-template.csv">CSV-minta letöltése</a></p>
+    <form id="newsletterImportForm">
+      <label>CSV- vagy TSV-fájl (UTF-8)<input id="newsletterImportFile" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain"></label>
+      <label>Importálandó adatok<textarea id="newsletterImportText" rows="5" placeholder="Név;E-mail-cím;Megjegyzés&#10;Minta Név;minta@example.test;Belső megjegyzés" spellcheck="false" aria-describedby="newsletterImportHint"></textarea></label>
+      <p class="newsletter-import-hint" id="newsletterImportHint">Excelből és más táblázatokból közvetlenül is bemásolhatod a három oszlopot. A megjegyzést csak az adminban tároljuk, a hírlevélbe nem kerül bele.</p>
+      <div class="newsletter-import-options"><label>Elválasztójel<select id="newsletterImportDelimiter"><option value="auto">Automatikus felismerés</option value=";">Pontosvessző (;)</option><option value=",">Vessző (,)</option><option value="tab">Tabulátor</option></select></label>
+      <label>Új címzettek állapota<select id="newsletterImportMode"><option value="pending">Függő – nem kap hírlevelet</option><option value="active">Aktív – korábbi hozzájárulással</option></select></label></div>
+      <div class="newsletter-import-checks"><label><input id="newsletterImportHeader" type="checkbox" checked>Az első sor az oszlopneveket tartalmazza</label>
+      <label><input id="newsletterImportUpdate" type="checkbox">Az egyező címek nevét és megjegyzését frissítem (az üres mezők a meglévő adatot megtartják)</label></div>
+      <p class="newsletter-import-hint">Az aktívként importált új címzettek minden témából kapnak heti válogatást. A már meglévő címzettek állapota és témaválasztása megmarad; a leiratkozott címeket kihagyjuk. Az importálás nem indít azonnali levélküldést.</p>
+      <div id="newsletterImportMapping" class="newsletter-import-mapping" hidden></div>
+      <div class="newsletter-import-checks" id="newsletterImportConsentBox" hidden><label><input id="newsletterImportConsent" type="checkbox">Igazolom, hogy az új címzettek korábban már hozzájárultak a MENTÁL.hu hírlevelének fogadásához.</label></div>
+      <div class="newsletter-import-actions"><button id="newsletterImportPreviewButton" type="submit">Előnézet és ellenőrzés</button><button id="newsletterImportCommit" type="button" disabled>Importálás</button></div>
+    </form><p id="newsletterImportMessage" class="msg" role="status" aria-live="polite"></p>
+    <div id="newsletterImportResults" hidden><p id="newsletterImportSummary" class="newsletter-import-summary"></p><div id="newsletterImportRows" class="newsletter-admin-table newsletter-import-table" tabindex="0" role="region" aria-label="Import előnézete"></div></div>`;
+  root.querySelector('.newsletter-admin-section').before(importPanel);
+  byId('newsletterSearch').placeholder = 'Név, e-mail-cím vagy megjegyzés';
+  byId('newsletterActiveCount').nextElementSibling.textContent = 'Küldésre jogosult aktív feliratkozó';
+  function importButtons() {
+    const active = byId('newsletterImportMode').value === 'active';
+    byId('newsletterImportConsentBox').hidden = !active;
+    byId('newsletterImportPreviewButton').disabled = importing.busy || !state.csrf;
+    byId('newsletterImportCommit').disabled = importing.busy || !state.csrf || !importing.preview?.summary?.writable || (active && !byId('newsletterImportConsent').checked);
+    importPanel.querySelectorAll('input,textarea,select').forEach(element => {element.disabled = importing.busy;});
+  }
+  function invalidateImport({columns=false}={}) {
+    importing.preview = null;
+    byId('newsletterImportResults').hidden = true;
+    byId('newsletterImportRows').replaceChildren();
+    byId('newsletterImportSummary').textContent = '';
+    if(columns) {importing.mapped=false;byId('newsletterImportMapping').replaceChildren();byId('newsletterImportMapping').hidden=true;}
+    notice('newsletterImportMessage','');importButtons();
+  }
+  function importMapping(data) {
+    const target=byId('newsletterImportMapping');
+    target.hidden=false;
+    target.innerHTML = '<p>Oszlopok párosítása</p><div>' + [['name','Név'],['email','E-mail-cím (kötelező)'],['note','Megjegyzés']].map(([key,label])=>
+      '<label>'+label+'<select data-newsletter-import-column="'+key+'"><option value="">'+(key==='email'?'Válassz oszlopot':'Nem importálom')+'</option>'+data.columns.map(column=>'<option value="'+column.index+'"'+(data.mapping[key]===column.index?' selected':'')+'>'+escape(column.label)+(column.sample?' · '+escape(column.sample.slice(0,55)):'')+'</option>').join('')+'</select></label>').join('')+'</div>';
+    importing.mapped=true;
+  }
+  function importResult(data) {
+    importMapping(data);importing.preview=data.preview_id?data:null;
+    if(data.needs_mapping) {notice('newsletterImportMessage','Párosítsd az e-mail-cím oszlopát, majd készíts új előnézetet.');return;}
+    const summary=data.summary, skipped=summary.duplicate+summary.existing+summary.unsubscribed+summary.unchanged;
+    byId('newsletterImportResults').hidden=false;
+    byId('newsletterImportSummary').textContent = count(summary.total)+' sor · '+count(summary.new)+' új · '+count(summary.update)+' frissül · '+count(skipped)+' kihagyva · '+count(summary.invalid)+' hibás';
+    const actionNames={new:'Új címzett',update:'Adatok frissítése',existing:'Már szerepel',unsubscribed:'Leiratkozott – kihagyva',unchanged:'Változatlan',duplicate:'Ismétlődő – kihagyva',invalid:'Hibás – kihagyva'};
+    byId('newsletterImportRows').innerHTML='<table class="table"><thead><tr><th scope="col">Sor</th><th scope="col">Név és e-mail-cím</th><th scope="col">Megjegyzés</th><th scope="col">Eredmény</th></tr></thead><tbody>'+data.rows.map(row=>'<tr data-import-action="'+escape(row.action)+'"><td>'+row.row+'</td><td><strong>'+escape(row.name||'Nincs megadott név')+'</strong><small>'+escape(row.email)+'</small></td><td class="newsletter-note">'+escape(row.note||'–')+'</td><td><strong>'+actionNames[row.action]+'</strong>'+(row.reason?'<small>'+escape(row.reason)+'</small>':'')+'</td></tr>').join('')+'</tbody></table>';
+    notice('newsletterImportMessage',summary.writable?'Ellenőrizd az előnézetet, majd kattints az Importálás gombra. A hibás és ismétlődő sorokat kihagyjuk. Az előnézet 30 percig érvényes.':'Nincs új vagy módosítandó címzett. Javítsd az adatokat, vagy engedélyezd a meglévő nevek és megjegyzések frissítését.');
+  }
+  byId('newsletterImportFile').addEventListener('change',async event=>{
+    const file=event.target.files?.[0];if(!file)return;
+    invalidateImport({columns:true});byId('newsletterImportConsent').checked=false;
+    if(file.size>512*1024) {notice('newsletterImportMessage','A fájl legfeljebb 512 KB lehet.',true);event.target.value='';return;}
+    if(!/\.(?:csv|tsv|txt)$/i.test(file.name)) {notice('newsletterImportMessage','CSV-, TSV- vagy szövegfájlt válassz. Az Excel-táblázatot előbb mentsd CSV UTF-8 formátumban.',true);event.target.value='';return;}
+    const generation=++importing.generation;
+    importing.busy=true;importButtons();
+    try {const text=await file.text();if(generation===importing.generation)byId('newsletterImportText').value=text;}
+    catch {if(generation===importing.generation)notice('newsletterImportMessage','A fájlt nem sikerült beolvasni.',true);}
+    finally {if(generation===importing.generation){importing.busy=false;importButtons();}}
+  });
+  byId('newsletterImportForm').addEventListener('input',event=>{
+    if(event.target.id==='newsletterImportConsent') {importButtons();return;}
+    if(event.target.id==='newsletterImportFile')return;
+    if(event.target.id==='newsletterImportText')byId('newsletterImportConsent').checked=false;
+    invalidateImport({columns:['newsletterImportText','newsletterImportHeader','newsletterImportDelimiter'].includes(event.target.id)});
+  });
+  byId('newsletterImportForm').addEventListener('submit',async event=>{
+    event.preventDefault();if(importing.busy||!state.csrf)return;
+    const text=byId('newsletterImportText').value;
+    if(!text.trim()) {notice('newsletterImportMessage','Válassz fájlt, vagy másold be az importálandó adatokat.',true);return;}
+    if(new TextEncoder().encode(text).byteLength>512*1024) {notice('newsletterImportMessage','Az import legfeljebb 512 KB lehet.',true);return;}
+    const mapping=importing.mapped?Object.fromEntries([...byId('newsletterImportMapping').querySelectorAll('select')].map(select=>[select.dataset.newsletterImportColumn,select.value===''?null:Number(select.value)])):undefined;
+    const delimiter=byId('newsletterImportDelimiter').value;
+    const body={text,has_header:byId('newsletterImportHeader').checked,delimiter:delimiter==='tab'?'\t':delimiter,mode:byId('newsletterImportMode').value,update_existing:byId('newsletterImportUpdate').checked,...(mapping?{mapping}:{})};
+    invalidateImport();importing.busy=true;importing.controller=new AbortController();const generation=++importing.generation;importButtons();notice('newsletterImportMessage','Az adatok ellenőrzése…');
+    try {const data=await api('/api/admin/newsletter/import/preview',{body,signal:importing.controller.signal});if(state.open&&generation===importing.generation)importResult(data);}
+    catch(error) {if(error.name!=='AbortError'&&generation===importing.generation)notice('newsletterImportMessage',error.message,true);}
+    finally {if(generation===importing.generation){importing.busy=false;importButtons();}}
+  });
+  byId('newsletterImportCommit').addEventListener('click',async()=>{
+    if(importing.busy||!state.csrf||!importing.preview?.summary?.writable)return;
+    if(importing.preview.mode==='active'&&!byId('newsletterImportConsent').checked)return;
+    importing.busy=true;importing.controller=new AbortController();const generation=++importing.generation;importButtons();notice('newsletterImportMessage','A címzettek mentése…');
+    try {
+      const result=await api('/api/admin/newsletter/import/commit',{body:{preview_id:importing.preview.preview_id,consent_confirmed:byId('newsletterImportConsent').checked},signal:importing.controller.signal});
+      if(!state.open||generation!==importing.generation)return;
+      importing.preview=null;byId('newsletterImportResults').hidden=true;byId('newsletterImportRows').replaceChildren();
+      byId('newsletterImportText').value='';byId('newsletterImportFile').value='';byId('newsletterImportConsent').checked=false;importing.mapped=false;byId('newsletterImportMapping').hidden=true;
+      const s=result.summary;notice('newsletterImportMessage',result.message+' Kihagyva: '+count(s.duplicate+s.existing+s.unsubscribed+s.unchanged)+'; hibás: '+count(s.invalid)+'. Az importálás nem küldött levelet.');
+      state.page=1;await refresh();
+    } catch(error) {if(error.name!=='AbortError'&&generation===importing.generation)notice('newsletterImportMessage',error.message,true);}
+    finally {if(generation===importing.generation){importing.busy=false;importButtons();}}
+  });
+  function resetImport() {
+    importing.generation++;importing.controller?.abort();importing.busy=false;
+    byId('newsletterImportForm').reset();invalidateImport({columns:true});
+  }
   byId('newsletterCampaignClose').addEventListener('click',() => byId('newsletterCampaignDialog').close());
   byId('newsletterSearchForm').addEventListener('submit',event => {
     event.preventDefault();state.page = 1;state.query = byId('newsletterSearch').value.trim();state.status = byId('newsletterStatus').value;void loadSubscribers();
@@ -201,6 +305,7 @@
   });
   function close() {
     state.open = false;state.generation++;state.listGeneration++;state.controller?.abort();state.listController?.abort();
+    resetImport();
     byId('newsletterCampaignDialog').close();
   }
   window.MentalNewsletterAdmin = {

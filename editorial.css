@@ -61,3 +61,5 @@
 /* Paid provider articles remain clearly identified in cards and reader views. */
 .story-paid-label{display:inline-block;font-size:.8125rem;font-weight:600;line-height:1.45;color:#40633b;background:#eef4eb;border:1px solid #d5e0d0;border-radius:.3rem;padding:.2rem .45rem;margin:.25rem .4rem .25rem 0}
 .reader-publication-notice{font-size:.9375rem;line-height:1.6;border-left:3px solid #b2c7a6;background:#f3f6f0;padding:.85rem 1rem;margin:0 0 1.5rem;color:#3f533b}
+
+.reader-lead>:first-child{margin-top:0}.reader-lead>:last-child{margin-bottom:0}.reader-lead a{text-decoration:underline;text-underline-offset:.15em}

@@ -40,6 +40,7 @@ async function main(){
   await pool.query(`INSERT INTO newsletter_subscribers(email,status,unsubscribe_token) VALUES
     ('Case@Example.Test','active',$1),('case@example.test','unsubscribed',$2),(' Padded@Example.Test ','active',$3)`,legacyTokens);
   await pool.query(fs.readFileSync(path.join(__dirname,'../migrations/020_newsletter.sql'),'utf8'));
+  await pool.query(fs.readFileSync(path.join(__dirname,'../migrations/030_newsletter_import.sql'),'utf8'));
   const merged=(await pool.query("SELECT * FROM newsletter_subscribers WHERE lower(btrim(email))='case@example.test' ORDER BY id")).rows;
   assert.equal(merged.length,2,'Migration preserves legacy rows and links');assert.equal(merged[0].status,'unsubscribed','Existing opt-out wins legacy deduplication');
   assert.equal(merged[1].merged_into_id,merged[0].id);assert(!merged[0].confirmed_at);assert.deepEqual(merged[0].topics,[]);

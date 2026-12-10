@@ -43,7 +43,7 @@ async function fixture() {
   }
   try {
     await control.query('CREATE SCHEMA ' + schema); created = true;
-    for (const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql','016_provider_accounts.sql','018_provider_listing_owners.sql','024_provider_subscriptions.sql','025_provider_publications.sql','027_provider_free_launch.sql']) await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
+    for (const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql','016_provider_accounts.sql','018_provider_listing_owners.sql','024_provider_subscriptions.sql','025_provider_publications.sql','027_provider_free_launch.sql','029_article_rich_text.sql','032_article_homepage_positions.sql']) await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
     await db.query(`INSERT INTO articles(slug,title,category,excerpt,content_html,status,published_at,reading_minutes)
       VALUES('a-szorongas-megertese','A szorongás megértése','Szorongás','Mit jeleznek a mindennapi érzéseink, és mikor kérjünk segítséget?',$1,'published',now()-interval '1 day',4)`, [
       '<p>Az érzéseink megismerése közelebb vihet önmagunkhoz. Ebben az izolált tesztcikkben a szorongásról és a támogatás kereséséről olvashatsz.</p><h2>Amikor jólesik beszélni róla</h2>' + '<p>A mindennapi nehézségekhez különféle segítség kapcsolódhat. A tájékozódás első lépését a saját kérdéseink megfogalmazása jelentheti.</p>'.repeat(6)

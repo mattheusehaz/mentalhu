@@ -12,6 +12,8 @@ const sanitizeHtml = require('sanitize-html');
 const slugify = require('slugify');
 const { Pool } = require('pg');
 const { resolveArticleTopic, backfillArticleTopics } = require('./lib/article-topics.cjs');
+const {cleanBodyHtml,normalizeArticleExcerpt} = require('./lib/article-rich-text.cjs');
+const {editorialTransaction,homepagePosition,setHomepagePosition,createArticleHomepageService} = require('./lib/article-homepage.cjs');
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -135,37 +137,7 @@ async function verifyAdminCredentials(email,password) {
 }
 
 function cleanHtml(html = '') {
-  return sanitizeHtml(html, {
-    allowedTags: [
-      'p','h2','h3','h4','strong','em','b','i','u','blockquote','ul','ol','li',
-      'a','br','hr','figure','figcaption','img','video','source'
-    ],
-    allowedAttributes: {
-      a: ['href','target','rel'],
-      figure: ['class'],
-      figcaption: ['class'],
-      img: ['src','alt','width','height','loading'],
-      video: ['src','controls','preload','playsinline','poster','aria-label'],
-      source: ['src','type']
-    },
-    allowedSchemes: ['http','https','mailto'],
-    transformTags: {
-      a: sanitizeHtml.simpleTransform('a', { rel: 'noopener noreferrer' }, true),
-      img: (tagName,attribs) => {
-        if(!/^\/(?:media\/[1-9]\d*|assets\/[a-zA-Z0-9._/-]+\.(?:jpg|jpeg|png|webp|avif))$/i.test(attribs.src||'')||(attribs.src||'').includes('..'))return {tagName:'span',attribs:{}};
-        return {tagName,attribs:{...attribs,loading:'lazy'}};
-      },
-      video: (tagName,attribs) => {
-        if(attribs.src&&!/^\/media\/[1-9]\d*$/.test(attribs.src))delete attribs.src;
-        if(attribs.poster&&(attribs.poster.includes('..')||!/^\/(?:media\/[1-9]\d*|assets\/[a-zA-Z0-9._/-]+\.(?:jpg|jpeg|png|webp|avif))$/i.test(attribs.poster)))delete attribs.poster;
-        return {tagName,attribs:{...attribs,controls:'',playsinline:'',preload:'metadata'}};
-      },
-      source: (tagName,attribs) => {
-        if(!/^\/(?:media\/[1-9]\d*|video\/[a-z0-9-]+\.mp4)$/.test(attribs.src||''))return {tagName:'span',attribs:{}};
-        return {tagName,attribs:{src:attribs.src,type:'video/mp4'}};
-      }
-    }
-  });
+  return cleanBodyHtml(html);
 }
 
 function readingMinutes(html = '') {
@@ -188,7 +160,7 @@ async function migrate() {
   const parts = [0,1,2,3].map(i => fs.readFileSync(path.join(ROOT, 'migrations', '004_directory_expansion.sql.gz.b64.part' + i), 'utf8').trim());
   steps.push({ name: '004_directory_expansion', sql: zlib.gunzipSync(Buffer.from(parts.join(''), 'base64'), { maxOutputLength: 5 * 1024 * 1024 }).toString('utf8') });
   steps.push({ name: '005_restore_import_category_links.sql', sql: fs.readFileSync(path.join(ROOT, 'migrations', '005_restore_import_category_links.sql'), 'utf8') });
-  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql','025_provider_publications.sql','026_provider_invoicing.sql','027_provider_free_launch.sql','028_provider_photos.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
+  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql','025_provider_publications.sql','026_provider_invoicing.sql','027_provider_free_launch.sql','028_provider_photos.sql','029_article_rich_text.sql','030_newsletter_import.sql','031_article_sources.sql','032_article_homepage_positions.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
   const client = await pool.connect();
   let locked = false;
   try {
@@ -311,6 +283,8 @@ const newsletterService=require('./lib/newsletter.cjs').createNewsletterService(
 });
 newsletterService.register(app);
 newsletterService.start();
+require('./lib/article-sources.cjs').createArticleSourceService({pool,dbState,auth,accounts:providerAccounts,audit}).register(app);
+createArticleHomepageService({pool,auth,accounts:providerAccounts,audit}).register(app);
 require('./lib/directory-submissions.cjs').createSubmissionService({pool,dbState,auth,audit,accounts:providerAccounts}).register(app);
 require('./lib/provider-profiles.cjs').createProviderProfileService({pool,dbState,auth,audit,accounts:providerAccounts,subscriptions:providerSubscriptions}).register(app);
 const providerPhotos=require('./lib/provider-photos.cjs').createProviderPhotoService({pool,dbState,auth,audit,accounts:providerAccounts});
@@ -380,15 +354,16 @@ app.get('/api/admin/me', auth, (req, res) => res.json({ email: req.user.email, r
 
 app.get('/api/admin/articles', auth, async (req, res) => {
   const { rows } = await pool.query(`
-    SELECT a.*, m.filename AS hero_filename
+    SELECT a.*, m.filename AS hero_filename, p.position AS homepage_position
     FROM articles a LEFT JOIN media m ON m.id=a.hero_image_id
+    LEFT JOIN article_homepage_positions p ON p.article_id=a.id
     ORDER BY COALESCE(a.published_at,a.created_at) DESC
   `);
   res.json(rows);
 });
 
 app.get('/api/admin/articles/:id', auth, async (req, res) => {
-  const { rows } = await pool.query('SELECT * FROM articles WHERE id=$1', [req.params.id]);
+  const { rows } = await pool.query('SELECT a.*,p.position AS homepage_position FROM articles a LEFT JOIN article_homepage_positions p ON p.article_id=a.id WHERE a.id=$1', [req.params.id]);
   if (!rows[0]) return res.status(404).json({ error: 'A cikk nem található.' });
   res.json(rows[0]);
 });
@@ -404,76 +379,80 @@ app.get('/api/admin/articles/:id/preview', auth, async (req, res) => {
   res.type('html').send(content.replace('<main ', '<div role="status" class="editorial-preview-notice">Szerkesztőségi előnézet – a mentett változat. ' + (article.status === 'draft' ? 'Ez a piszkozat nem nyilvános.' : 'A cikk publikált.') + '</div><main '));
 });
 
-app.post('/api/admin/articles', auth, async (req, res) => {
-  const title = String(req.body.title || '').trim();
-  if (!title) return res.status(400).json({ error: 'A cím kötelező.' });
+function articleSaveError(error, res) {
+  if (error.code === '23505') return res.status(409).json({error:'Ez a slug már foglalt.'});
+  const status=error.status || error.httpStatus;
+  if (status >= 400 && status < 500) return res.status(status).json({error:error.code==='FORM_EXPIRED'?'A biztonsági ellenőrzés lejárt. Frissítsd az oldalt, és próbáld újra.':error.code==='ORIGIN_REJECTED'?'A művelet csak a saját adminfelületről indítható.':error.message,code:error.code});
+  throw error;
+}
+function requestedHomepage(req) {
+  if (!Object.prototype.hasOwnProperty.call(req.body, 'homepage_position')) return undefined;
+  providerAccounts.protect(req);
+  return homepagePosition(req.body.homepage_position);
+}
+async function savedHomepage(client, article, requested) {
+  if (requested !== undefined) return setHomepagePosition(client, article.id, requested);
+  if (article.status !== 'published') return setHomepagePosition(client, article.id, null);
+  const {rows}=await client.query('SELECT position FROM article_homepage_positions WHERE article_id=$1',[article.id]);
+  return {homepage_position:rows[0]?.position || null,replaced_article_id:null};
+}
 
-  const slug = articleSlug(req.body.slug, title);
-  const content = cleanHtml(req.body.content_html || '');
-  const status = req.body.status === 'published' ? 'published' : 'draft';
-  const category = resolveArticleTopic({slug,title,category:req.body.category,excerpt:req.body.excerpt});
-  const values = [
-    slug, title, category, String(req.body.excerpt || ''),
-    content, String(req.body.author_name || 'MENTÁL.hu'),
-    req.body.hero_image_id || null, String(req.body.hero_image_alt || ''),
-    status, Boolean(req.body.featured), String(req.body.seo_title || ''),
-    String(req.body.seo_description || ''), readingMinutes(content),
-    status === 'published' ? new Date() : null
-  ];
+app.post('/api/admin/articles', auth, async (req, res) => {
   try {
-    const { rows } = await pool.query(`
-      INSERT INTO articles(
+    const title=String(req.body.title || '').trim();
+    if (!title) return res.status(400).json({error:'A cím kötelező.'});
+    const requested=requestedHomepage(req);
+    const slug=articleSlug(req.body.slug,title), content=cleanHtml(req.body.content_html || '');
+    const intro=normalizeArticleExcerpt(req.body);
+    const status=req.body.status==='published'?'published':'draft';
+    const category=resolveArticleTopic({slug,title,category:req.body.category,excerpt:intro.excerpt});
+    const article=await editorialTransaction(pool,async client=>{
+      const {rows}=await client.query(`INSERT INTO articles(
         slug,title,category,excerpt,content_html,author_name,hero_image_id,hero_image_alt,
-        status,featured,seo_title,seo_description,reading_minutes,published_at
-      ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-      RETURNING *
-    `, values);
-    audit('create', 'article', rows[0].id, req.user.email, { title, status });
-    res.status(201).json(rows[0]);
-  } catch (err) {
-    if (err.code === '23505') return res.status(409).json({ error: 'Ez a slug már foglalt.' });
-    throw err;
-  }
+        status,featured,seo_title,seo_description,reading_minutes,published_at,excerpt_html
+      ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,CASE WHEN $14::boolean THEN now() ELSE NULL END,$15) RETURNING *`,[
+        slug,title,category,intro.excerpt,content,String(req.body.author_name || 'MENTÁL.hu'),
+        req.body.hero_image_id || null,String(req.body.hero_image_alt || ''),status,Boolean(req.body.featured),
+        String(req.body.seo_title || ''),String(req.body.seo_description || ''),readingMinutes(content),
+        status==='published',intro.excerpt_html
+      ]);
+      return {...rows[0],...await savedHomepage(client,rows[0],requested)};
+    });
+    audit('create','article',article.id,req.user.email,{title,status,homepage_position:article.homepage_position,replaced_article_id:article.replaced_article_id});
+    res.status(201).json(article);
+  } catch(error) { articleSaveError(error,res); }
 });
 
 app.put('/api/admin/articles/:id', auth, async (req, res) => {
-  const title = String(req.body.title || '').trim();
-  if (!title) return res.status(400).json({ error: 'A cím kötelező.' });
-
-  const current = await pool.query('SELECT * FROM articles WHERE id=$1', [req.params.id]);
-  if (!current.rows[0]) return res.status(404).json({ error: 'A cikk nem található.' });
-  if(current.rows[0].publication_origin==='provider_publication')return res.status(409).json({
-    error:'A szakembercikket a Tagi cikkbeküldések menüpontban kezeld. A jóváhagyott változat, a fizetés és a havi keret ott ellenőrizhető.',
-    code:'PROVIDER_PUBLICATION_USE_ADMIN_WORKFLOW'
-  });
-
-  const slug = articleSlug(req.body.slug, title);
-  const content = cleanHtml(req.body.content_html || '');
-  const status = req.body.status === 'published' ? 'published' : 'draft';
-  const wasPublished = current.rows[0].status === 'published';
-  const publishedAt = status === 'published' ? (wasPublished ? current.rows[0].published_at : new Date()) : null;
-  const category = resolveArticleTopic({slug,title,category:req.body.category,excerpt:req.body.excerpt});
-
   try {
-    const { rows } = await pool.query(`
-      UPDATE articles SET
+    const title=String(req.body.title || '').trim();
+    if (!title) return res.status(400).json({error:'A cím kötelező.'});
+    const requested=requestedHomepage(req);
+    const article=await editorialTransaction(pool,async client=>{
+      const current=(await client.query('SELECT *,now() AS transaction_now FROM articles WHERE id=$1 FOR UPDATE',[req.params.id])).rows[0];
+      if (!current) throw Object.assign(new Error('A cikk nem található.'),{status:404,code:'ARTICLE_NOT_FOUND'});
+      if (current.publication_origin==='provider_publication') throw Object.assign(new Error(
+        'A szakembercikket a Tagi cikkbeküldések menüpontban kezeld. A jóváhagyott változat, a fizetés és a havi keret ott ellenőrizhető.'
+      ),{status:409,code:'PROVIDER_PUBLICATION_USE_ADMIN_WORKFLOW'});
+      const slug=articleSlug(req.body.slug,title),content=cleanHtml(req.body.content_html || '');
+      const intro=normalizeArticleExcerpt(req.body,current);
+      const status=req.body.status==='published'?'published':'draft';
+      const publishedAt=status==='published'?(current.status==='published'?current.published_at:current.transaction_now):null;
+      const category=resolveArticleTopic({slug,title,category:req.body.category,excerpt:intro.excerpt});
+      const {rows}=await client.query(`UPDATE articles SET
         slug=$1,title=$2,category=$3,excerpt=$4,content_html=$5,author_name=$6,
         hero_image_id=$7,hero_image_alt=$8,status=$9,featured=$10,seo_title=$11,
-        seo_description=$12,reading_minutes=$13,published_at=$14,updated_at=now()
-      WHERE id=$15 RETURNING *
-    `, [
-      slug,title,category,String(req.body.excerpt || ''),content,
-      String(req.body.author_name || 'MENTÁL.hu'),req.body.hero_image_id || null,
-      String(req.body.hero_image_alt || ''),status,Boolean(req.body.featured),
-      String(req.body.seo_title || ''),String(req.body.seo_description || ''),
-      readingMinutes(content),publishedAt,req.params.id
-    ]);
-    audit('update', 'article', req.params.id, req.user.email, { title, status });
-    res.json(rows[0]);
-  } catch (err) {
-    if (err.code === '23505') return res.status(409).json({ error: 'Ez a slug már foglalt.' });
-    throw err;
-  }
+        seo_description=$12,reading_minutes=$13,published_at=$14,excerpt_html=$15,updated_at=now()
+        WHERE id=$16 RETURNING *`,[
+        slug,title,category,intro.excerpt,content,String(req.body.author_name || 'MENTÁL.hu'),req.body.hero_image_id || null,
+        String(req.body.hero_image_alt || ''),status,Boolean(req.body.featured),String(req.body.seo_title || ''),
+        String(req.body.seo_description || ''),readingMinutes(content),publishedAt,intro.excerpt_html,req.params.id
+      ]);
+      return {...rows[0],...await savedHomepage(client,rows[0],requested)};
+    });
+    audit('update','article',article.id,req.user.email,{title,status:article.status,homepage_position:article.homepage_position,replaced_article_id:article.replaced_article_id});
+    res.json(article);
+  } catch(error) { articleSaveError(error,res); }
 });
 
 app.delete('/api/admin/articles/:id', auth, async (req, res) => {

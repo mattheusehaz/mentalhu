@@ -23,6 +23,7 @@ const req = (url,options={}) => fetch(base+url,{...options,signal:AbortSignal.ti
 async function json(url,options={}) { const response = await req(url,options); assert.equal(response.status,200,url+' '+output); return response.json(); }
 async function page(url,options={}) { const response = await req(url,options); assert.equal(response.status,200,url+' '+output); return response.text(); }
 const apiOptions = (method,data) => ({method,headers:{'Content-Type':'application/json',Cookie:session},body:JSON.stringify(data)});
+async function dbCleanupSource(id){await pool.query('DELETE FROM article_sources WHERE id=$1',[id]);}
 const articleClassCount = (markup, className) => [...markup.matchAll(/<article\b[^>]*class="([^"]*)"/g)].filter(match=>match[1].split(/\s+/).includes(className)).length;
 const articleLinks = markup => [...new Set([...markup.matchAll(/\bhref="(\/cikk\/[^"]+)"/g)].map(match=>match[1]))];
 function homeSection(markup, id) {
@@ -152,12 +153,66 @@ async function stop() {
   await browserPage.locator('#newArticleBtn').click();
   assert.equal(await browserPage.locator('#status').inputValue(),'draft');
   await browserPage.locator('#title').fill('CI böngészős piszkozat');
-  await browserPage.locator('#excerpt').fill('Tesztkörnyezet.');
-  await browserPage.locator('#contentHtml').fill('<p>Privát tesztpiszkozat.</p>');
+  const introEditor=browserPage.getByRole('textbox',{name:'Bevezető – vizuális szerkesztő',exact:true});
+  const bodyEditor=browserPage.getByRole('textbox',{name:'Cikk törzse – vizuális szerkesztő',exact:true});
+  await introEditor.fill('Tesztkörnyezet.');
+  await introEditor.press('ControlOrMeta+a');
+  await browserPage.locator('[data-editor="excerpt"]').getByRole('button',{name:'Félkövér',exact:true}).click();
+  assert.equal(await introEditor.locator('strong').innerText(),'Tesztkörnyezet.');
+  await bodyEditor.fill('Privát tesztpiszkozat.');
+  await bodyEditor.press('ControlOrMeta+a');
+  await browserPage.locator('[data-editor="body"]').getByRole('button',{name:'Dőlt',exact:true}).click();
+  assert.equal(await bodyEditor.locator('em').innerText(),'Privát tesztpiszkozat.');
+  await browserPage.getByRole('button',{name:'Cikk törzse – HTML nézet',exact:true}).click();
+  const richBody='<h2>Szerkesztői alcím</h2><p><em>Privát tesztpiszkozat.</em></p><figure class="reader-figure"><img src="'+legacyItems[0].hero_url+'" alt="Izolált meglévő kép"><figcaption>Megőrzött képaláírás.</figcaption></figure><video controls><source src="/video/ai-identitasvesztes.mp4" type="video/mp4">Videó alternatív szövege.</video>';
+  await browserPage.locator('#contentHtmlSource').fill(richBody);
+  await browserPage.getByRole('button',{name:'Cikk törzse – Vizuális nézet',exact:true}).click();
+  assert.equal(await bodyEditor.locator('h2').innerText(),'Szerkesztői alcím');
+  assert.equal(await bodyEditor.locator('figcaption').innerText(),'Megőrzött képaláírás.');
+  assert.equal(await bodyEditor.locator('video source').getAttribute('src'),'/video/ai-identitasvesztes.mp4');
+  await bodyEditor.locator('p').click();
+  await browserPage.keyboard.press('End');
+  await browserPage.keyboard.type(' Szerkesztve.');
   await browserPage.locator('#articleForm button[type=submit], #articleForm button.primary').last().click();
   await browserPage.locator('#editorMsg').filter({hasText:/mentve/i}).waitFor();
   const browserDraftId=await browserPage.locator('#articleId').inputValue();ids.push(browserDraftId);
   assert(browserDraftId);assert.equal((await json('/api/public/articles?paginated=true')).total,baselineTotal);
+  const browserSaved=await context.request.get(base+'/api/admin/articles/'+browserDraftId).then(response=>response.json());
+  assert.equal(browserSaved.excerpt,'Tesztkörnyezet.');assert.match(browserSaved.excerpt_html,/<strong>Tesztkörnyezet\.<\/strong>/);
+  assert.match(browserSaved.content_html,/<figcaption>Megőrzött képaláírás\.<\/figcaption>/);assert.match(browserSaved.content_html,/Szerkesztve/);assert.match(browserSaved.content_html,/<video/);
+  await browserPage.locator('#status').selectOption('published');
+  await browserPage.locator('#homepagePosition').selectOption('1');
+  await browserPage.locator('#articleSaveBtn').click();
+  await browserPage.locator('#editorMsg').filter({hasText:/1\. helyén rögzítve/}).waitFor();
+  assert.equal(articleLinks(homeSection(await page('/'),'friss-cikkek'))[0],'/cikk/'+browserSaved.slug);
+  await browserPage.locator('#articleBackBtn').click();
+  const placement=browserPage.locator('[data-home-position-article="'+browserDraftId+'"]');
+  await placement.selectOption('4');
+  await browserPage.locator('#articlePlacementMessage').filter({hasText:/4\. helyén rögzítve/}).waitFor();
+  assert.equal(articleLinks(homeSection(await page('/'),'friss-cikkek'))[3],'/cikk/'+browserSaved.slug);
+  await browserPage.locator('[data-home-position-article="'+browserDraftId+'"]').selectOption('');
+  await browserPage.locator('#articlePlacementMessage').filter({hasText:/feloldottuk/}).waitFor();
+  await browserPage.locator('[data-edit="'+browserDraftId+'"]').click();
+  await browserPage.locator('#status').selectOption('draft');
+  await browserPage.locator('#articleSaveBtn').click();
+  await browserPage.locator('#editorMsg').filter({hasText:/piszkozat elmentve/i}).waitFor();
+
+  await browserPage.locator('[data-view="articleSources"]').click();
+  await browserPage.locator('[data-source-list]').getByRole('button',{name:'PubMed',exact:true}).waitFor();
+  assert.equal(await browserPage.locator('[data-source-row]').count(),3);
+  await browserPage.locator('[data-source-new]').click();
+  await browserPage.locator('[data-source-form] [name="name"]').fill('CI izolált forrás');
+  await browserPage.locator('[data-source-form] [name="url"]').fill('https://example.org/mental-ci-research');
+  await browserPage.locator('[data-source-form] [name="source_type"]').selectOption('journal');
+  await browserPage.locator('[data-source-form] [name="description"]').fill('Izolált tesztleírás.');
+  await browserPage.locator('[data-source-form] [name="admin_notes"]').fill('Privát CI megjegyzés.');
+  await browserPage.locator('[data-source-form] button[type="submit"]').click();
+  await browserPage.locator('[data-source-list]').getByRole('button',{name:'CI izolált forrás',exact:true}).waitFor();
+  const publicSources=await json('/api/public/article-sources');const newSource=publicSources.items.find(source=>source.name==='CI izolált forrás');assert(newSource);assert(!JSON.stringify(publicSources).includes('Privát CI megjegyzés'));
+  await browserPage.locator('[data-source-row="'+newSource.id+'"] [data-source-toggle]').click();
+  await browserPage.locator('[data-source-row="'+newSource.id+'"] .badge').filter({hasText:'Szüneteltetett'}).waitFor();
+  assert(!(await json('/api/public/article-sources')).items.some(source=>source.id===newSource.id));
+  await dbCleanupSource(newSource.id);
   assert.deepEqual(errors,[],'Browser JavaScript exceptions');
   await mobile.close();await context.close();await browser.close();browser=null;
 
@@ -170,7 +225,7 @@ async function stop() {
   assert.equal((await req('/cikkek//'+original.slug+'.html')).status,404,'Normalized static paths must not leak unpublished articles');
   await pool.query('UPDATE articles SET title=$1,status=$2 WHERE id=$3',[original.title,'published',original.id]);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM articles WHERE publication_origin='legacy'")).rows[0].n,legacyFiles.length);
-  const report={ok:true,legacyArticles:legacyFiles.length,baselineTotal,originalDatesPreserved:true,serverRenderedHome:true,homeFeatured:expectedFeatured,homeFirstGrid:expectedLower,homeContinuationGrid:expectedContinued,homeNoRepeats:true,archiveSearch:true,pagination:true,draftHidden:true,privatePreview:true,publishUpdatesHome:true,unpublishHidesLegacyUrl:true,restartPreservesCmsEdits:true,desktopAndMobile:true,browserAdminDraftCreation:true,browserErrors:errors,realResearchArticlesPublished:0};
+  const report={ok:true,legacyArticles:legacyFiles.length,baselineTotal,originalDatesPreserved:true,serverRenderedHome:true,homeFeatured:expectedFeatured,homeFirstGrid:expectedLower,homeContinuationGrid:expectedContinued,homeNoRepeats:true,archiveSearch:true,pagination:true,draftHidden:true,privatePreview:true,publishUpdatesHome:true,unpublishHidesLegacyUrl:true,restartPreservesCmsEdits:true,desktopAndMobile:true,browserAdminDraftCreation:true,browserRichText:true,browserMediaRoundtrip:true,browserHomepagePlacement:true,browserSourceRegistry:true,browserErrors:errors,realResearchArticlesPublished:0};
   fs.writeFileSync(path.join(root,'articles-test-report.json'),JSON.stringify(report,null,2));
   console.log('ARTICLE_TESTS_OK',JSON.stringify(report));
 })().catch(error=>{console.error(error.stack);console.error(output);process.exitCode=1;}).finally(async()=>{

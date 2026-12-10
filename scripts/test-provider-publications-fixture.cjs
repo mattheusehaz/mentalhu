@@ -104,7 +104,7 @@ async function createFixture({environment='production',at='2027-04-15T10:00:00.0
     await db.query('CREATE TABLE fixture_clock(singleton boolean PRIMARY KEY CHECK(singleton),current_at timestamptz NOT NULL)');
     await db.query('INSERT INTO fixture_clock VALUES(true,$1)',[clock]);
     await db.query("CREATE FUNCTION now() RETURNS timestamptz LANGUAGE SQL STABLE AS 'SELECT current_at FROM fixture_clock WHERE singleton'");
-    for(const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','021_reader_accounts.sql','024_provider_subscriptions.sql','025_provider_publications.sql','027_provider_free_launch.sql'])await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
+    for(const name of ['001_init.sql','002_directory.sql','009_articles_editorial.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','021_reader_accounts.sql','024_provider_subscriptions.sql','025_provider_publications.sql','027_provider_free_launch.sql','029_article_rich_text.sql','032_article_homepage_positions.sql'])await db.query(fs.readFileSync(path.join(root,'migrations',name),'utf8'));
     const app=express();app.use(express.json({limit:'1mb'}));app.use(express.urlencoded({extended:false}));app.use(cookieParser());
     server=await new Promise(resolve=>{const listener=app.listen(0,'127.0.0.1',()=>resolve(listener));});base='http://127.0.0.1:'+server.address().port;
     accounts=createProviderAccountService({pool:db,dbState,secret,baseUrl:base,mailer,env});accounts.register(app);
