@@ -62,3 +62,17 @@ test('reader account starts with explicit optional provider upgrade and private 
  assert.doesNotMatch(gate,/aggregateRating|ratingValue|reviewCount|[1-5] csillag/);
  assert.equal(renderRatingPanel({slug:'../admin'}),'');
 });
+
+
+test('provider profile offers separate main and gallery file inputs without nested forms',()=>{
+ const page=renderProviderPage('account');
+ const editor=page.match(/<form id="providerProfileForm"[\s\S]*?<\/form>/)[0];
+ assert.equal([...editor.matchAll(/<form\b/g)].length,1);
+ assert.match(editor,/id="providerCoverFile" type="file"[^>]*accept="image\/jpeg,image\/png,image\/webp,[^"]+"[^>]*disabled>/);
+ assert.match(editor,/id="providerGalleryFiles" type="file"[^>]* multiple[^>]*disabled>/);
+ assert.doesNotMatch(editor,/id="providerCoverFile"[^>]* multiple/);
+ assert.match(editor,/id="providerPhotosSaveProfile"[^>]*type="button"/);
+ assert.match(editor,/id="providerPhotosMessage"[^>]*role="status"[^>]*aria-live="polite"/);
+ assert.match(editor,/id="providerPhotoProgressBar"[^>]*aria-labelledby="providerPhotoProgressText"/);
+ assert.match(editor,/képenként legfeljebb 5 MB/);
+});

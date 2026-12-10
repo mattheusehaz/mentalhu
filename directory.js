@@ -62,7 +62,8 @@
   function providerCard(item) {
     const name = String(item.name || 'Szolgáltató');
     const categories = Array.isArray(item.categories) ? item.categories.filter(c => c && c.name).slice(0, 2) : [];
-    const image = /^\/media\/\d+$/.test(item.profile_image_url || '') ? item.profile_image_url : null;
+    const imageUrl = item.cover_photo?.thumbnail_url || item.profile_image_url;
+    const image = /^(?:\/media\/[1-9]\d*|\/provider-photos\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\/thumb)?)$/i.test(imageUrl || '') ? imageUrl : null;
     const fallback = categoryImage(categories);
     const cover = image ? '<img src="'+esc(image)+'" data-category-fallback="'+esc(fallback)+'" alt="'+esc(name)+'" loading="lazy" width="400" height="260">' : '<img src="'+esc(fallback)+'" alt="" loading="lazy" width="400" height="260">';
     return '<a class="provider-card" href="/szolgaltato/'+encodeURIComponent(item.slug)+'"><div class="provider-art">'+cover+'</div><div class="provider-info"><h3>'+esc(name)+'</h3><div class="provider-location">'+icon('pin')+esc(item.city || (item.online_available ? 'Online' : 'Helyszín az adatlapon'))+'</div><div class="provider-tags">'+categories.map(c => '<span>'+esc(c.name)+'</span>').join('')+(item.online_available?'<span>Online is</span>':'')+'</div>'+(item.verified?'<span class="verified">✓ Ellenőrzött adatok</span>':'')+'</div></a>';

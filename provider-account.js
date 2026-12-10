@@ -9,6 +9,9 @@
  const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
  const fields=['name','kind','short_description','description','city','county','address','website_url','booking_url','email','phone','qualifications','specialties','languages','price_info'];
  let csrf='',session=null,profile=null,booting=false,profileBusy=false,billingGeneration=0;
+ let photoState=null,photosBusy=false,photosLoading=false,photoGeneration=0;
+ const photoDrafts=new Map();
+ const photosPath='/api/account/provider-profile/photos';
  const safeNext=value=>window.MentalAccount?.safeNext(value)||'/fiokom';
  let next=safeNext(new URLSearchParams(window.location.search).get('next'));
  let showProfessional=new URLSearchParams(window.location.search).get('szolgaltato')==='1';
@@ -34,10 +37,10 @@
   form.querySelectorAll('button[type="submit"]').forEach(button=>{button.disabled=value;});
  }
  async function api(path,{method='GET',data}={}) {
-  const headers={Accept:'application/json'};
-  if(method!=='GET'){headers['Content-Type']='application/json';headers['X-Account-CSRF']=csrf;}
+  const headers={Accept:'application/json'},multipart=data instanceof FormData;
+  if(method!=='GET'){if(!multipart)headers['Content-Type']='application/json';headers['X-Account-CSRF']=csrf;}
   let response;
-  try{response=await fetch(path,{method,headers,credentials:'same-origin',cache:'no-store',referrerPolicy:'same-origin',signal:AbortSignal.timeout(20000),...(data===undefined?{}:{body:JSON.stringify(data)})});}
+  try{response=await fetch(path,{method,headers,credentials:'same-origin',cache:'no-store',referrerPolicy:'same-origin',signal:AbortSignal.timeout(multipart?60000:20000),...(data===undefined?{}:{body:multipart?data:JSON.stringify(data)})});}
   catch(error){throw new Error(error.name==='TimeoutError'||error.name==='AbortError'?'A kérés túl sokáig tartott. Az adataid megmaradtak; próbáld újra.':'A kapcsolat megszakadt. Ellenőrizd az internetkapcsolatot, és próbáld újra.');}
   let result;
   try{result=await response.json();}catch{throw new Error('A szolgáltatás most nem válaszol megfelelően. Próbáld újra később.');}
@@ -142,6 +145,7 @@
   link.hidden=!(status==='published'&&expected&&listing.url===expected);
   if(!link.hidden)link.href=expected;
   byId('providerAccountBody').hidden=false;byId('providerAccountLoading').hidden=true;
+  void loadPhotos();
  }
  function renderAccount(result) {
   if(!result?.user)throw new Error('A fiókod most nem tölthető be. Próbáld újra.');
@@ -203,11 +207,136 @@
  }
  async function saveProfile(action) {
   const form=byId('providerProfileForm');
-  if(profileBusy||!validProfile(form,action))return;
-  profileBusy=true;busy(form,true);byId('providerUnpublish').disabled=true;showMessage('providerProfileMessage','Mentés…');
+  if(profileBusy||photosBusy||!validProfile(form,action))return;
+  profileBusy=true;busy(form,true);updatePhotoControls();byId('providerUnpublish').disabled=true;showMessage('providerProfileMessage','Mentés…');
   try{const result=await api('/api/account/provider-profile',{method:'PUT',data:profilePayload(action)});renderAccount(result);showMessage('providerProfileMessage',result.message||'Az adatlapot elmentettük.','success');}
   catch(error){if(error.status===401){showMessage('providerProfileMessage','A munkameneted lejárt. Jelentkezz be újra; a még el nem mentett szöveget előbb másold ki.','error');}else showMessage('providerProfileMessage',error.message,'error');}
-  finally{profileBusy=false;busy(form,false);byId('providerUnpublish').disabled=false;}
+  finally{profileBusy=false;busy(form,false);byId('providerUnpublish').disabled=false;updatePhotoControls();}
+ }
+
+ function photoList() {return photoState?[...(photoState.photos.cover?[photoState.photos.cover]:[]),...photoState.photos.gallery]:[];}
+ function findPhoto(id) {return photoList().find(photo=>String(photo.id)===String(id));}
+ function photoSource(photo,thumb=false) {
+  const expected=photosPath+'/'+encodeURIComponent(String(photo.id))+'/file';
+  const actual=thumb?photo.thumbnail_url:photo.url;
+  return actual===expected+(thumb?'?size=thumb':'')?actual:expected+(thumb?'?size=thumb':'');
+ }
+ function photoCard(photo,index=0,total=0) {
+  const id=String(photo.id),cover=photo.kind==='cover',draft=photoDrafts.get(id);
+  const alt=draft?.alt_text??photo.alt_text??'',caption=draft?.caption??photo.caption??'';
+  const suffix=id.replace(/[^a-zA-Z0-9_-]/g,'');
+  const position=cover?'Főkép':'Galériakép '+(index+1);
+  const controls=cover?'':'<button type="button" class="provider-photo-action" data-photo-action="cover">Legyen a főkép</button><div class="provider-photo-order"><button type="button" class="provider-photo-action" data-photo-action="earlier" aria-label="'+esc(position)+' előrébb helyezése"'+(index===0?' disabled data-photo-disabled':'')+'>← Előrébb</button><button type="button" class="provider-photo-action" data-photo-action="later" aria-label="'+esc(position)+' hátrébb helyezése"'+(index===total-1?' disabled data-photo-disabled':'')+'>Hátrébb →</button></div>';
+  return '<article class="provider-photo-card'+(cover?' is-cover':'')+'" data-photo-id="'+esc(id)+'"><a class="provider-photo-preview" href="'+esc(photoSource(photo))+'" target="_blank" rel="noopener" aria-label="'+esc(position)+' megnyitása nagyban"><img src="'+esc(photoSource(photo,true))+'" alt="'+esc(photo.alt_text||position)+'" width="'+Number(photo.width||400)+'" height="'+Number(photo.height||300)+'" loading="lazy" decoding="async"></a><div class="provider-photo-info"><p class="provider-photo-caption">'+esc(photo.caption||position)+'</p><p class="provider-photo-size">'+Number(photo.width||0)+' × '+Number(photo.height||0)+' px</p><div class="provider-photo-actions">'+controls+'<button type="button" class="provider-photo-action provider-photo-delete" data-photo-action="delete" aria-label="'+esc(position)+' törlése">Kép törlése</button></div><details class="provider-photo-details"'+(draft?' open':'')+'><summary>Képaláírás és leírás'+(draft?' · nincs mentve':'')+'</summary><label class="provider-field" for="providerPhotoAlt_'+suffix+'"><span>A képet leíró szöveg</span><input id="providerPhotoAlt_'+suffix+'" data-photo-field="alt_text" type="text" maxlength="200" value="'+esc(alt)+'" aria-describedby="providerPhotoAltHelp_'+suffix+'"><small id="providerPhotoAltHelp_'+suffix+'" class="provider-hint">Röviden írd le, mi látható a képen. Ez a képernyőolvasót használóknak is segít.</small></label><label class="provider-field" for="providerPhotoCaption_'+suffix+'"><span>Képaláírás (nem kötelező)</span><textarea id="providerPhotoCaption_'+suffix+'" data-photo-field="caption" maxlength="400" rows="2">'+esc(caption)+'</textarea></label><button type="button" class="provider-photo-action" data-photo-action="metadata">Képszövegek mentése</button></details></div></article>';
+ }
+ function updatePhotoControls() {
+  const panel=byId('providerPhotos');if(!panel)return;
+  const locked=photosBusy||photosLoading||profileBusy,ready=Boolean(profile?.listing?.id&&photoState?.listing_id);
+  panel.setAttribute('aria-busy',String(locked));
+  panel.querySelectorAll('button,input,textarea').forEach(element=>{
+   element.disabled=locked||element.hasAttribute('data-photo-disabled')||(!ready&&!['providerPhotosSaveProfile','providerPhotosRetry'].includes(element.id));
+  });
+  if(ready&&photoState.photos.gallery.length>=(photoState.photos.limits?.gallery||10))byId('providerGalleryFiles').disabled=true;
+  byId('providerPhotosSaveFirst').hidden=Boolean(profile?.listing?.id);
+  if(photosBusy){busy(byId('providerProfileForm'),true);byId('providerUnpublish').disabled=true;}
+  else if(!profileBusy){busy(byId('providerProfileForm'),false);byId('providerUnpublish').disabled=false;}
+ }
+ function renderPhotos(result) {
+  if(!result?.photos||!Array.isArray(result.photos.gallery))throw new Error('A képek most nem tölthetők be. Próbáld újra.');
+  photoState=result;
+  const cover=result.photos.cover,gallery=result.photos.gallery;
+  const ids=new Set(photoList().map(photo=>String(photo.id)));
+  for(const id of photoDrafts.keys())if(!ids.has(id))photoDrafts.delete(id);
+  byId('providerPhotoCover').innerHTML=cover?photoCard(cover):'<p class="provider-photo-empty">Még nincs feltöltött főkép. Válassz portrét vagy a szolgáltatót bemutató képet.</p>';
+  byId('providerCoverFileLabel').textContent=cover?'Főkép cseréje':'Főkép feltöltése';
+  byId('providerPhotoGallery').innerHTML=gallery.length?gallery.map((photo,index)=>photoCard(photo,index,gallery.length)).join(''):'<p class="provider-photo-empty">A galériába még nem töltöttél fel képet.</p>';
+  byId('providerPhotoCount').textContent=gallery.length+' / '+(result.photos.limits?.gallery||10)+' kép';
+  byId('providerPhotosRetry').hidden=true;
+  updatePhotoControls();
+ }
+ async function loadPhotos() {
+  if(!byId('providerPhotos')||photosBusy)return;
+  const generation=++photoGeneration;
+  if(!profile?.listing?.id){photoState=null;photosLoading=false;renderPhotos({listing_id:null,photos:{cover:null,gallery:[],limits:{gallery:10,image_bytes:5242880}}});showMessage('providerPhotosMessage','');return;}
+  photosLoading=true;updatePhotoControls();showMessage('providerPhotosMessage','Képek betöltése…');
+  try{
+   const result=await api(photosPath);
+   if(generation!==photoGeneration)return;
+   renderPhotos(result);showMessage('providerPhotosMessage','');
+  }catch(error){
+   if(generation!==photoGeneration)return;
+   photoState=null;showMessage('providerPhotosMessage',error.status===401?'A munkameneted lejárt. Jelentkezz be újra a képek kezeléséhez.':error.message,'error');byId('providerPhotosRetry').hidden=false;
+  }finally{if(generation===photoGeneration){photosLoading=false;updatePhotoControls();}}
+ }
+ async function refreshPhotosAfterError(error) {
+  if(error.status&&error.status<500)return false;
+  try{renderPhotos(await api(photosPath));return true;}catch{return false;}
+ }
+ function uploadProgress(done,total,text) {
+  const panel=byId('providerPhotoProgress'),bar=byId('providerPhotoProgressBar');
+  panel.hidden=!text;if(!text)return;
+  byId('providerPhotoProgressText').textContent=text;
+  if(total>1){bar.max=total;bar.value=done;}else bar.removeAttribute('value');
+ }
+ async function uploadPhotos(input,kind) {
+  const files=[...input.files||[]];input.value='';
+  if(!files.length||photosBusy||photosLoading||profileBusy)return;
+  if(!profile?.listing?.id){showMessage('providerPhotosMessage','A képfeltöltéshez előbb mentsd el az adatlapot.','error');byId('providerPhotosSaveProfile').focus();return;}
+  const limits=photoState?.photos.limits||{},maxBytes=limits.image_bytes||5242880;
+  const remaining=(limits.gallery||10)-(photoState?.photos.gallery.length||0);
+  if(kind==='gallery'&&files.length>remaining){showMessage('providerPhotosMessage','Még '+remaining+' képet tölthetsz fel a galériába. Válassz kevesebb fájlt.','error');return;}
+  for(const file of files){
+   if(file.size===0||file.size>maxBytes){showMessage('providerPhotosMessage','A(z) „'+file.name+'” fájl üres vagy meghaladja az 5 MB-os mérethatárt.','error');return;}
+   if(!['image/jpeg','image/png','image/webp'].includes(file.type)&&!(!file.type&&/\.(jpe?g|png|webp)$/i.test(file.name))){showMessage('providerPhotosMessage','A(z) „'+file.name+'” nem támogatott kép. JPG, PNG vagy WebP fájlt válassz.','error');return;}
+  }
+  photosBusy=true;++photoGeneration;updatePhotoControls();let completed=0;
+  showMessage('providerPhotosMessage','');
+  try{
+   for(const file of files){
+    uploadProgress(completed,files.length,files.length>1?'Képek feltöltése: '+(completed+1)+' / '+files.length:'Kép feltöltése és feldolgozása…');
+    const data=new FormData();data.append('file',file);data.append('kind',kind);
+    renderPhotos(await api(photosPath,{method:'POST',data}));completed++;
+   }
+   showMessage('providerPhotosMessage',kind==='cover'?'A főképet elmentettük.':completed+' képet hozzáadtunk a galériához.','success');
+  }catch(error){
+   const message=error.status===401?'A munkameneted lejárt. Jelentkezz be újra a feltöltéshez.':error.message;
+   const refreshed=await refreshPhotosAfterError(error);
+   showMessage('providerPhotosMessage',(completed?completed+' kép feltöltése biztosan sikerült. ':'')+message+(refreshed?' A képek listáját frissítettük; ellenőrizd a feltöltött képeket az újabb próbálkozás előtt.':''),'error');
+  }finally{photosBusy=false;uploadProgress(0,0,'');updatePhotoControls();}
+ }
+ async function changePhoto(card,action) {
+  if(photosBusy||photosLoading||profileBusy)return;
+  const id=card.dataset.photoId,photo=findPhoto(id);if(!photo)return;
+  const hadCover=Boolean(photoState.photos.cover);let changed=false;
+  let method='PATCH',data={};
+  if(action==='delete')method='DELETE';
+  else if(action==='cover')data={kind:'cover'};
+  else if(action==='earlier'||action==='later'){
+   const position=photoState.photos.gallery.findIndex(item=>String(item.id)===id)+(action==='earlier'?-1:1);
+   if(position<0||position>=photoState.photos.gallery.length)return;
+   data={position};
+  }else if(action==='metadata'){
+   data={alt_text:card.querySelector('[data-photo-field="alt_text"]').value.trim(),caption:card.querySelector('[data-photo-field="caption"]').value.trim()};
+   if(data.alt_text.length>200||data.caption.length>400){showMessage('providerPhotosMessage','A képleírás legfeljebb 200, a képaláírás legfeljebb 400 karakter lehet.','error');return;}
+  }else return;
+  photosBusy=true;++photoGeneration;updatePhotoControls();showMessage('providerPhotosMessage','A kép módosítása…');
+  try{
+   const result=await api(photosPath+'/'+encodeURIComponent(id),{method,...(method==='DELETE'?{}:{data})});
+   if(action==='metadata'||action==='delete')photoDrafts.delete(id);
+   renderPhotos(result);
+   showMessage('providerPhotosMessage',action==='delete'?'A képet töröltük.':action==='cover'?'Az új főképet beállítottuk.'+(hadCover?' A korábbi főkép a galériába került.':''):action==='metadata'?'A képszövegeket elmentettük.':'A képek sorrendjét elmentettük.','success');
+   changed=true;
+  }catch(error){
+   const refreshed=await refreshPhotosAfterError(error);
+   showMessage('providerPhotosMessage',(error.status===401?'A munkameneted lejárt. Jelentkezz be újra a képek kezeléséhez.':error.message)+(refreshed?' A képek listáját frissítettük.':''),'error');
+  }
+  finally{photosBusy=false;updatePhotoControls();}
+  if(changed){
+   const updated=[...byId('providerPhotos').querySelectorAll('[data-photo-id]')].find(item=>item.dataset.photoId===id);
+   const button=updated?.querySelector('[data-photo-action="'+(action==='cover'?'delete':action)+'"]');
+   if(button&&!button.disabled)button.focus({preventScroll:true});
+   else if(action==='delete')(byId(photo.kind==='cover'?'providerCoverFile':'providerGalleryFiles')).focus({preventScroll:true});
+  }
  }
  async function boot() {
   if(booting)return;booting=true;
@@ -260,6 +389,26 @@
  byId('providerResetForm')?.addEventListener('submit',event=>{
   event.preventDefault();const form=event.currentTarget;if(!validPasswords(form,'providerResetPassword','providerResetConfirm'))return;
   void submit(form,async()=>{const result=await api('/api/account/reset-password',{method:'POST',data:{token,password:form.elements.password.value}});if(result.next){next=safeNext(result.next);authLinks();}token='';form.reset();form.hidden=true;showMessage('providerPageMessage','');byId('providerResetResult').hidden=false;});
+ });
+
+ byId('providerPhotosSaveProfile')?.addEventListener('click',()=>{void saveProfile('save');});
+ byId('providerPhotosRetry')?.addEventListener('click',()=>{void loadPhotos();});
+ byId('providerCoverFile')?.addEventListener('change',event=>{void uploadPhotos(event.currentTarget,'cover');});
+ byId('providerGalleryFiles')?.addEventListener('change',event=>{void uploadPhotos(event.currentTarget,'gallery');});
+ byId('providerPhotos')?.addEventListener('click',event=>{
+  const button=event.target.closest('[data-photo-action]'),card=button?.closest('[data-photo-id]');
+  if(button&&!button.disabled&&card){event.preventDefault();void changePhoto(card,button.dataset.photoAction);}
+ });
+ byId('providerPhotos')?.addEventListener('input',event=>{
+  if(!event.target.matches('[data-photo-field]'))return;
+  const card=event.target.closest('[data-photo-id]');if(!card)return;
+  photoDrafts.set(card.dataset.photoId,{alt_text:card.querySelector('[data-photo-field="alt_text"]').value,caption:card.querySelector('[data-photo-field="caption"]').value});
+  card.querySelector('summary').textContent='Képaláírás és leírás · nincs mentve';
+ });
+ byId('providerPhotos')?.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&event.target.matches('input[data-photo-field]')){
+   event.preventDefault();const card=event.target.closest('[data-photo-id]');if(card)void changePhoto(card,'metadata');
+  }
  });
  byId('providerProfileForm')?.addEventListener('submit',event=>{event.preventDefault();void saveProfile(event.submitter?.value||'save');});
  byId('providerUnpublish')?.addEventListener('click',()=>{void saveProfile('unpublish');});

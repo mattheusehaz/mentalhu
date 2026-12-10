@@ -11,6 +11,7 @@ const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const {Pool} = require('pg');
+const sharp = require('sharp');
 const {createContactService} = require('../lib/contact-inquiries.cjs');
 const {grantLegacyListings} = require('./test-billing-fixture.cjs');
 const {chromium} = require(process.env.BROWSER_TOOLS || 'playwright');
@@ -145,6 +146,12 @@ async function saveProfile(page, action) {
   const result = await perform(page, 'PUT', '/api/account/provider-profile', () => page.locator(selector).click());
   await until(async () => await page.locator('#providerProfileForm').getAttribute('aria-busy') === 'false', 'profile save rendered');
   assert.equal(await page.locator('#providerProfileMessage.is-error').count(), 0);
+  return result;
+}
+async function photoOperation(page, method, route, action, status = 200) {
+  const result = await perform(page, method, route, action, status);
+  await until(async () => await page.locator('#providerPhotos').getAttribute('aria-busy') === 'false', 'photo change rendered');
+  assert.equal(await page.locator('#providerPhotosMessage.is-error').count(), 0);
   return result;
 }
 async function fillProfile(page, name, category) {
@@ -323,6 +330,69 @@ async function main() {
   assert.equal(draft.listing.status, 'draft', 'Incomplete draft remains editable');
   assert.equal(await ownerPage.locator('#providerPublicLink').isVisible(), false);
   assert.equal((await guest.request.get(base + '/api/public/listings/' + draft.listing.slug)).status(), 404);
+  // Real file controls exercise multipart/CSRF uploads within this already active
+  // owner session. Synthetic images remain in the disposable test schema only.
+  const photosRoute = '/api/account/provider-profile/photos';
+  await until(async () => await ownerPage.locator('#providerCoverFile').isEnabled(), 'saved draft enables photo uploads');
+  const unsavedDescription = description + ' Ez a szövegváltozás még nincs elmentve.';
+  await ownerPage.locator('#providerProfile_description').fill(unsavedDescription);
+  const [coverBuffer, galleryBuffer, secondGalleryBuffer] = await Promise.all([
+    sharp({create:{width:320,height:400,channels:3,background:'#40694f'}}).jpeg().toBuffer(),
+    sharp({create:{width:480,height:320,channels:3,background:'#ebc6aa'}}).png().toBuffer(),
+    sharp({create:{width:360,height:240,channels:3,background:'#b7cba4'}}).png().toBuffer()
+  ]);
+  let photoResult = await photoOperation(ownerPage, 'POST', photosRoute,
+    () => ownerPage.locator('#providerCoverFile').setInputFiles({name:'isolated-cover.jpg',mimeType:'image/jpeg',buffer:coverBuffer}), 201);
+  const originalCover = photoResult.photos.cover;
+  assert(originalCover && originalCover.kind === 'cover');
+  assert.equal(originalCover.mime_type, 'image/webp', 'Uploaded source is decoded and normalized');
+  await ownerPage.locator('#providerPhotos').scrollIntoViewIfNeeded();
+  await until(async () => await ownerPage.locator('#providerPhotoCover img').evaluate(image => image.complete && image.naturalWidth > 0), 'private cover preview loaded');
+  assert.equal(await ownerPage.locator('#providerProfile_description').inputValue(), unsavedDescription, 'Photo upload keeps unsaved profile text');
+  assert.equal((await guest.request.get(base + '/provider-photos/' + originalCover.id)).status(), 404, 'Draft photo is not public');
+  assert.equal((await guest.request.get(base + originalCover.url)).status(), 401, 'Private preview requires the owner session');
+  const privateCover = await owner.request.get(base + originalCover.url);
+  assert.equal(privateCover.status(), 200); assert.match(privateCover.headers()['content-type'], /^image\/webp/);
+  assert.match(privateCover.headers()['cache-control'], /no-store/);
+  await ownerPage.locator('#providerGalleryFiles').setInputFiles([
+    {name:'isolated-room.png',mimeType:'image/png',buffer:galleryBuffer},
+    {name:'isolated-garden.png',mimeType:'image/png',buffer:secondGalleryBuffer}
+  ]);
+  await until(async () => await ownerPage.locator('#providerPhotoGallery [data-photo-id]').count() === 2 &&
+    await ownerPage.locator('#providerPhotos').getAttribute('aria-busy') === 'false', 'multiple gallery files uploaded');
+  assert.equal(await ownerPage.locator('#providerPhotosMessage.is-error').count(), 0);
+  photoResult = await getJson(owner, photosRoute);
+  const [firstGallery, secondGallery] = photoResult.photos.gallery;
+  assert.equal(await ownerPage.locator('#providerPhotoCount').textContent(), '2 / 10 kép');
+  const photoCard = id => ownerPage.locator('#providerPhotos [data-photo-id="' + id + '"]');
+  const unsavedCaption = 'Kert és pihenőhely – elszigetelt tesztkép.';
+  await photoCard(secondGallery.id).locator('summary').click();
+  await photoCard(secondGallery.id).locator('[data-photo-field="caption"]').fill(unsavedCaption);
+  await photoCard(firstGallery.id).locator('summary').click();
+  await photoCard(firstGallery.id).locator('[data-photo-field="alt_text"]').fill('Világos rendelő tesztképe');
+  await photoCard(firstGallery.id).locator('[data-photo-field="caption"]').fill('Világos rendelő – elszigetelt tesztkép.');
+  photoResult = await photoOperation(ownerPage, 'PATCH', photosRoute + '/' + firstGallery.id,
+    () => photoCard(firstGallery.id).locator('[data-photo-action="metadata"]').click());
+  assert.equal(photoResult.photos.gallery.find(photo => photo.id === secondGallery.id).caption, '', 'Another photo caption is not implicitly saved');
+  assert.equal(await photoCard(secondGallery.id).locator('[data-photo-field="caption"]').inputValue(), unsavedCaption, 'Another photo caption draft survives panel refresh');
+  photoResult = await photoOperation(ownerPage, 'PATCH', photosRoute + '/' + secondGallery.id,
+    () => photoCard(secondGallery.id).locator('[data-photo-action="earlier"]').click());
+  assert.deepEqual(photoResult.photos.gallery.map(photo => photo.id), [secondGallery.id, firstGallery.id], 'Gallery ordering is persisted');
+  photoResult = await photoOperation(ownerPage, 'PATCH', photosRoute + '/' + firstGallery.id,
+    () => photoCard(firstGallery.id).locator('[data-photo-action="cover"]').click());
+  assert.equal(photoResult.photos.cover.id, firstGallery.id);
+  assert.deepEqual(photoResult.photos.gallery.map(photo => photo.id), [secondGallery.id, originalCover.id], 'Changing main image preserves the previous cover in the gallery');
+  photoResult = await photoOperation(ownerPage, 'DELETE', photosRoute + '/' + originalCover.id,
+    () => photoCard(originalCover.id).locator('[data-photo-action="delete"]').click());
+  assert.equal(photoResult.photos.gallery.length, 1);
+  assert.equal((await owner.request.get(base + originalCover.url)).status(), 404, 'Deleted photo bytes are no longer available');
+  await photoCard(secondGallery.id).locator('[data-photo-field="alt_text"]').fill('Zöld kert tesztképe');
+  photoResult = await photoOperation(ownerPage, 'PATCH', photosRoute + '/' + secondGallery.id,
+    () => photoCard(secondGallery.id).locator('[data-photo-action="metadata"]').click());
+  assert.equal(photoResult.photos.gallery[0].caption, unsavedCaption);
+  assert.equal(await ownerPage.locator('#providerProfile_description').inputValue(), unsavedDescription, 'Every photo operation preserves unsaved main form text');
+  assert.equal((await db.query('SELECT description FROM directory_listings WHERE id=$1', [draft.listing.id])).rows[0].description, '', 'Photo changes never save the text profile');
+  const publishedPhotoIds = [photoResult.photos.cover.id, photoResult.photos.gallery[0].id];
   await fillProfile(ownerPage, applicantName, category.slug);
   // During the launch an accepted new provider publishes without a payment or
   // grandfathered entitlement. After expiry the original paid gate still applies.
@@ -356,25 +426,104 @@ async function main() {
     'Category counts include the newly published owned profile');
   const publicListing = await getJson(guest, '/api/public/listings/' + published.listing.slug);
   assert.equal(publicListing.name, applicantName); assert(publicListing.categories.some(item => item.slug === category.slug));
+  assert.equal(publicListing.cover_photo.id, publishedPhotoIds[0]);
+  assert.equal(publicListing.photos[0].id, publishedPhotoIds[1]);
   const publicPage = await guest.newPage();
+  await publicPage.goto(base + '/szolgaltatok?q=' + encodeURIComponent(applicantName), {waitUntil:'networkidle'});
+  const catalogPhoto = publicPage.locator('.listing-card[href="' + published.listing.url + '"] .listing-cover-photo');
+  assert.equal(await catalogPhoto.getAttribute('src'), publicListing.cover_photo.thumbnail_url, 'Catalog uses the chosen main image thumbnail');
+  await until(async () => await catalogPhoto.evaluate(image => image.complete && image.naturalWidth > 0), 'public catalog photo loaded');
   assert.equal((await publicPage.goto(base + published.listing.url, {waitUntil:'networkidle'})).status(), 200);
   assert((await publicPage.locator('h1').textContent()).includes(applicantName));
+  assert.equal(await publicPage.locator('.profile-cover-photo img').getAttribute('src'), publicListing.cover_photo.url);
+  assert.equal(await publicPage.locator('.profile-gallery-item').count(), 1);
+  assert.equal(await publicPage.locator('.profile-gallery-item figcaption').textContent(), unsavedCaption);
+  const galleryLink = publicPage.locator('.profile-gallery-item [data-provider-photo]');
+  await galleryLink.click();
+  const photoViewer = publicPage.locator('[data-provider-photo-viewer]');
+  await photoViewer.waitFor({state:'visible'});
+  assert.equal(await photoViewer.locator('[data-photo-counter]').textContent(), '2 / 2 kép');
+  await until(async () => await photoViewer.locator('[data-photo-large]').evaluate(image => image.complete && image.naturalWidth > 0), 'full gallery image loaded');
+  await publicPage.keyboard.press('ArrowLeft');
+  assert.equal(await photoViewer.locator('[data-photo-counter]').textContent(), '1 / 2 kép');
+  assert.equal(await photoViewer.locator('[data-photo-large]').getAttribute('alt'), 'Világos rendelő tesztképe');
+  await publicPage.keyboard.press('Escape');
+  await photoViewer.waitFor({state:'hidden'});
+  await until(async () => await galleryLink.evaluate(link => document.activeElement === link), 'photo viewer restores opener focus');
+  await publicPage.setViewportSize({width:390, height:844});
+  await screenshot(publicPage, 'provider-public-gallery-mobile', '.profile-gallery');
+  await publicPage.setViewportSize({width:1440, height:1080});
   await ownerPage.locator('#providerProfile_price_info').fill('Frissített tesztadat; nincs valós díjszabás.');
   assert.equal((await saveProfile(ownerPage, 'save')).listing.status, 'published', 'Ordinary editing preserves publication');
   await screenshot(ownerPage, 'provider-account-desktop');
+  await screenshot(ownerPage, 'provider-photos-desktop', '#providerPhotos');
   await ownerPage.setViewportSize({width:390, height:844});
   await screenshot(ownerPage, 'provider-account-mobile');
+  await screenshot(ownerPage, 'provider-photos-mobile', '#providerPhotoGallery');
   await screenshot(ownerPage, 'provider-categories-mobile', '#providerCategoryChoices');
   await ownerPage.setViewportSize({width:1440, height:1080});
   assert.equal((await saveProfile(ownerPage, 'unpublish')).listing.status, 'draft');
   assert.equal((await guest.request.get(base + '/api/public/listings/' + published.listing.slug)).status(), 404);
   assert.equal((await getJson(guest, '/api/public/categories')).find(item => item.slug === category.slug).listing_count, originalCount);
+  for (const id of publishedPhotoIds) {
+    assert.equal((await guest.request.get(base + '/provider-photos/' + id)).status(), 404, 'Hidden profile hides original photos');
+    assert.equal((await guest.request.get(base + '/provider-photos/' + id + '/thumb')).status(), 404, 'Hidden profile hides thumbnails');
+    assert.equal((await owner.request.get(base + photosRoute + '/' + id + '/file')).status(), 200, 'Owner keeps private access to hidden photos');
+  }
   await saveProfile(ownerPage, 'publish');
+  for (const id of publishedPhotoIds) assert.equal((await guest.request.get(base + '/provider-photos/' + id)).status(), 200, 'Republishing restores the saved images');
   assert.equal((await owner.request.get(base + '/api/admin/directory/submissions')).status(), 401, 'Provider session cannot read the CMS');
   assert.equal((await owner.request.get(base + '/api/admin/articles')).status(), 401);
   const ownerCookies = await owner.cookies(base);
   assert(ownerCookies.some(cookie => cookie.name === 'mental_provider' && cookie.httpOnly));
   assert(!ownerCookies.some(cookie => cookie.name === 'mental_cms'));
+
+  // The already signed-in CMS editor manages the same images through its own
+  // file controls; this does not create another login or save the text form.
+  await adminPage.goto(base + '/admin/', {waitUntil:'networkidle'});
+  await adminPage.locator('[data-edit-listing="' + published.listing.id + '"]').click();
+  const adminPhotos = adminPage.locator('#providerPhotosAdmin');
+  await adminPhotos.waitFor({state:'visible'});
+  await until(async () => await adminPhotos.getAttribute('aria-busy') === 'false' &&
+    await adminPhotos.locator('[data-photos-cover] [data-photos-id]').count() === 1, 'admin photo panel loaded');
+  const adminPhotosRoute = '/api/admin/directory/listings/' + published.listing.id + '/photos';
+  const adminPhotoOperation = async (method, route, action, status = 200) => {
+    const result = await perform(adminPage, method, route, action, status);
+    await until(async () => await adminPhotos.getAttribute('aria-busy') === 'false', 'admin photo operation rendered');
+    assert.equal(await adminPhotos.locator('[data-photos-message].error').count(), 0);
+    return result;
+  };
+  const unsavedAdminDescription = description + ' Még nem mentett szerkesztői változás.';
+  await adminPage.locator('#listingDescription').fill(unsavedAdminDescription);
+  await adminPhotos.locator('[data-photos-files="cover"]').setInputFiles({name:'isolated-admin-cover.jpg',mimeType:'image/jpeg',buffer:coverBuffer});
+  const adminCoverResult = await adminPhotoOperation('POST', adminPhotosRoute,
+    () => adminPhotos.locator('[data-photos-upload="cover"]').click(), 201);
+  const adminCover = adminCoverResult.photos.cover;
+  assert.notEqual(adminCover.id, publishedPhotoIds[0], 'Admin cover upload replaces the existing cover');
+  await until(async () => await adminPhotos.locator('[data-photos-cover] img').evaluate(image => image.complete && image.naturalWidth > 0), 'admin private cover preview loaded');
+  assert.equal((await admin.request.get(base + adminCover.url)).status(), 200);
+  assert.equal((await guest.request.get(base + adminCover.url)).status(), 401, 'CMS photo previews require the CMS session');
+  await adminPhotos.locator('[data-photos-files="gallery"]').setInputFiles({name:'isolated-admin-gallery.png',mimeType:'image/png',buffer:secondGalleryBuffer});
+  const adminGalleryResult = await adminPhotoOperation('POST', adminPhotosRoute,
+    () => adminPhotos.locator('[data-photos-upload="gallery"]').click(), 201);
+  assert.equal(adminGalleryResult.photos.gallery.length, 2);
+  const adminCoverCard = adminPhotos.locator('[data-photos-id="' + adminCover.id + '"]');
+  await adminCoverCard.locator('[data-photo-alt]').fill('Szerkesztőségben cserélt tesztfőkép');
+  await adminCoverCard.locator('[data-photo-caption]').fill('Admin felületen mentett képaláírás.');
+  await adminPhotoOperation('PATCH', adminPhotosRoute + '/' + adminCover.id,
+    () => adminCoverCard.locator('[data-photos-action="save"]').click());
+  assert.equal(await adminPage.locator('#listingDescription').inputValue(), unsavedAdminDescription, 'Admin image operations preserve unsaved text');
+  assert.equal((await db.query('SELECT description FROM directory_listings WHERE id=$1', [published.listing.id])).rows[0].description, description, 'Admin photo changes do not submit the listing form');
+  const afterAdminPhotos = await getJson(guest, '/api/public/listings/' + published.listing.slug);
+  assert.equal(afterAdminPhotos.cover_photo.id, adminCover.id);
+  assert.equal(afterAdminPhotos.cover_photo.caption, 'Admin felületen mentett képaláírás.');
+  assert.equal(afterAdminPhotos.photos.length, 2);
+  const ownerPhotosAfterAdmin = await getJson(owner, photosRoute);
+  assert.equal(ownerPhotosAfterAdmin.photos.cover.id, adminCover.id);
+  assert.deepEqual(ownerPhotosAfterAdmin.photos.gallery.map(photo => photo.id), adminGalleryResult.photos.gallery.map(photo => photo.id));
+  await ownerPage.goto(base + '/fiokom?szolgaltato=1', {waitUntil:'networkidle'});
+  await until(async () => await ownerPage.locator('#providerPhotoCover [data-photo-id="' + adminCover.id + '"]').count() === 1, 'owner sees admin-managed cover');
+  assert.equal(await ownerPage.locator('#providerPhotoGallery [data-photo-id]').count(), 2);
 
   // Public registration remains honest when email delivery is awaiting configuration.
   const signup = await newContext(), signupPage = await signup.newPage();
@@ -464,7 +613,8 @@ async function main() {
     idempotentInvitation:true, encryptedPendingMail:true, activation:true, ownedProfile:true, publication:true,
     categoryCounts:true, hideAndRepublish:true, registration:true, unapprovedCannotPublish:true, unpaidCannotPublish:true,
     resetSingleUse:true, sessionsRevoked:true, passwordChange:true, logout:true, cmsIsolation:true,
-    responsiveScreenshots:true, tokenUrlAndStorageSafety:true, adminNotificationState:true,
+    responsiveScreenshots:true, providerPhotos:true, adminProviderPhotos:true, photoDraftPrivacy:true, unsavedProfilePreserved:true, galleryViewer:true,
+    tokenUrlAndStorageSafety:true, adminNotificationState:true,
     submissionDeepLink:true, linkedAdminLogin:true, trashedSubmissionLink:true, clearSubmissionLink:true,
     submissionViewLink:true, realEmailsSent:0}));
 }

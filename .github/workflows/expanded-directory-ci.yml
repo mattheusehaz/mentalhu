@@ -100,6 +100,16 @@ jobs:
           node --test scripts/test-provider-accounts-db.cjs scripts/test-provider-profiles-db.cjs scripts/test-submission-trash-db.cjs scripts/test-submission-notifications-db.cjs
         env:
           TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
+      - name: Verify provider photographs, ownership and public galleries
+        run: |
+          node --check lib/provider-photo-images.cjs
+          node --check lib/provider-photos.cjs
+          node --check provider-gallery.js
+          node --check admin/provider-photos.js
+          node --test scripts/test-provider-photos.cjs scripts/test-provider-photo-rendering.cjs
+          node --test scripts/test-provider-photos-db.cjs
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
       - name: Verify every public page and private inquiry lifecycle
         run: node scripts/test-expanded-catalog.cjs
       - name: Verify reader accounts, private ratings and provider CRM

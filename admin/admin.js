@@ -14,7 +14,7 @@ async function api(url,opts={}){
   if(!r.ok) {const error=new Error(data.error||data||'Hiba történt');error.status=r.status;error.code=data.code;throw error;}
   return data;
 }
-function showLogin(){ window.MentalPublicationsAdmin?.reset();window.MentalSubscriptionsAdmin?.reset();window.MentalNewsletterAdmin?.reset();$('#loginView').hidden=false; $('#appView').hidden=true;providerAdminCsrf='';clearTimeout(submissionState.poll); }
+function showLogin(){ window.MentalProviderPhotosAdmin?.reset();window.MentalPublicationsAdmin?.reset();window.MentalSubscriptionsAdmin?.reset();window.MentalNewsletterAdmin?.reset();$('#loginView').hidden=false; $('#appView').hidden=true;providerAdminCsrf='';clearTimeout(submissionState.poll); }
 function showApp(me){
   $('#loginView').hidden=true;$('#appView').hidden=false;$('#userLabel').textContent=me.email||'';
   const params=new URL(window.location.href).searchParams,linked=params.get('submission')||'';
@@ -25,6 +25,7 @@ function showApp(me){
 }
 function openView(name){
   currentView=name;
+  if(name!=='listingEditor')window.MentalProviderPhotosAdmin?.reset();
   const map={listings:'listingsView',listingEditor:'listingEditorView',submissions:'submissionsView',providerAccounts:'providerAccountsView',articles:'articlesView',editor:'editorView',media:'mediaView',subscribers:'subscribersView',subscriptions:'subscriptionsView',publications:'publicationsView'};
   Object.values(map).forEach(id=>$('#'+id).hidden=true);
   $('#'+map[name]).hidden=false;
@@ -70,6 +71,7 @@ function renderListings(){
 $('#listingSearch')?.addEventListener('input',renderListings); $('#listingStatusFilter')?.addEventListener('change',renderListings);
 
 function resetListingEditor(){
+  window.MentalProviderPhotosAdmin?.reset();
   $('#listingForm').reset(); $('#listingId').value=''; $('#listingLanguages').value='Magyar'; $('#listingStatus').value='draft'; $('#deleteListingBtn').hidden=true; $('#listingMsg').textContent='';
   $$('[data-cat]').forEach(c=>c.checked=false);
 }
@@ -78,9 +80,10 @@ async function editListing(id){
   const x=await api('/api/admin/directory/listings/'+id); openView('listingEditor');
   $('#listingId').value=x.id; $('#listingName').value=x.name||''; $('#listingSlug').value=x.slug||''; $('#listingKind').value=x.kind||'provider'; $('#listingStatus').value=x.status||'draft'; $('#listingShort').value=x.short_description||''; $('#listingDescription').value=x.description||''; $('#listingCity').value=x.city||''; $('#listingCounty').value=x.county||''; $('#listingAddress').value=x.address||''; $('#listingWebsite').value=x.website_url||''; $('#listingBooking').value=x.booking_url||''; $('#listingEmail').value=x.email||''; $('#listingPhone').value=x.phone||''; $('#listingQualifications').value=x.qualifications||''; $('#listingSpecialties').value=x.specialties||''; $('#listingPrice').value=x.price_info||''; $('#listingLanguages').value=x.languages||'Magyar'; $('#listingProfileImage').value=x.profile_image_id||''; $('#listingLogoImage').value=x.logo_image_id||''; $('#listingOnline').checked=!!x.online_available; $('#listingVerified').checked=!!x.verified; $('#listingFeatured').checked=!!x.featured; $('#listingNotes').value=x.admin_notes||''; $('#deleteListingBtn').hidden=false;
   const selected=new Set(x.category_slugs||[]); $$('[data-cat]').forEach(c=>c.checked=selected.has(c.dataset.cat));
+  void window.MentalProviderPhotosAdmin?.open(x.id,{csrf:ensureProviderAdminCsrf,unauthorized:showLogin});
 }
 function listingPayload(){return{name:$('#listingName').value,slug:$('#listingSlug').value,kind:$('#listingKind').value,status:$('#listingStatus').value,short_description:$('#listingShort').value,description:$('#listingDescription').value,city:$('#listingCity').value,county:$('#listingCounty').value,address:$('#listingAddress').value,website_url:$('#listingWebsite').value,booking_url:$('#listingBooking').value,email:$('#listingEmail').value,phone:$('#listingPhone').value,qualifications:$('#listingQualifications').value,specialties:$('#listingSpecialties').value,price_info:$('#listingPrice').value,languages:$('#listingLanguages').value,profile_image_id:$('#listingProfileImage').value||null,logo_image_id:$('#listingLogoImage').value||null,online_available:$('#listingOnline').checked,verified:$('#listingVerified').checked,featured:$('#listingFeatured').checked,admin_notes:$('#listingNotes').value,category_slugs:$$('[data-cat]').filter(c=>c.checked).map(c=>c.dataset.cat)}}
-$('#listingForm')?.addEventListener('submit',async e=>{e.preventDefault();const id=$('#listingId').value,msg=$('#listingMsg');msg.textContent='Mentés…';msg.className='msg';try{const x=await api(id?'/api/admin/directory/listings/'+id:'/api/admin/directory/listings',{method:id?'PUT':'POST',body:JSON.stringify(listingPayload())});$('#listingId').value=x.id;$('#listingSlug').value=x.slug;$('#deleteListingBtn').hidden=false;msg.textContent='Mentve.';msg.className='msg ok';await refreshListings()}catch(err){msg.textContent=err.message;msg.className='msg error'}});
+$('#listingForm')?.addEventListener('submit',async e=>{e.preventDefault();const id=$('#listingId').value,msg=$('#listingMsg');msg.textContent='Mentés…';msg.className='msg';try{const x=await api(id?'/api/admin/directory/listings/'+id:'/api/admin/directory/listings',{method:id?'PUT':'POST',body:JSON.stringify(listingPayload())});$('#listingId').value=x.id;$('#listingSlug').value=x.slug;$('#deleteListingBtn').hidden=false;msg.textContent='Mentve.';msg.className='msg ok';if(!id)void window.MentalProviderPhotosAdmin?.open(x.id,{csrf:ensureProviderAdminCsrf,unauthorized:showLogin});await refreshListings()}catch(err){msg.textContent=err.message;msg.className='msg error'}});
 $('#deleteListingBtn')?.addEventListener('click',async()=>{const id=$('#listingId').value;if(!id||!confirm('Biztosan törlöd ezt a szolgáltatót?'))return;await api('/api/admin/directory/listings/'+id,{method:'DELETE'});resetListingEditor();openView('listings');refreshListings()});
 
 async function ensureProviderAdminCsrf(){

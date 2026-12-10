@@ -188,7 +188,7 @@ async function migrate() {
   const parts = [0,1,2,3].map(i => fs.readFileSync(path.join(ROOT, 'migrations', '004_directory_expansion.sql.gz.b64.part' + i), 'utf8').trim());
   steps.push({ name: '004_directory_expansion', sql: zlib.gunzipSync(Buffer.from(parts.join(''), 'base64'), { maxOutputLength: 5 * 1024 * 1024 }).toString('utf8') });
   steps.push({ name: '005_restore_import_category_links.sql', sql: fs.readFileSync(path.join(ROOT, 'migrations', '005_restore_import_category_links.sql'), 'utf8') });
-  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql','025_provider_publications.sql','026_provider_invoicing.sql','027_provider_free_launch.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
+  for (const name of ['006_extended_categories.sql','007_sourced_catalog_expansion.sql','008_contact_inquiries.sql','009_articles_editorial.sql','010_editorial_hero_updates.sql','011_replace_conflicting_ai_identity_legacy.sql','012_mcp_oauth.sql','013_mcp_article_drafts.sql','014_mcp_media.sql','015_site_statistics.sql','016_provider_accounts.sql','017_submission_trash.sql','018_provider_listing_owners.sql','019_submission_notifications.sql','020_newsletter.sql','021_reader_accounts.sql','022_provider_ratings.sql','023_provider_crm.sql','024_provider_subscriptions.sql','025_provider_publications.sql','026_provider_invoicing.sql','027_provider_free_launch.sql','028_provider_photos.sql']) steps.push({name,sql:fs.readFileSync(path.join(ROOT,'migrations',name),'utf8')});
   const client = await pool.connect();
   let locked = false;
   try {
@@ -313,6 +313,8 @@ newsletterService.register(app);
 newsletterService.start();
 require('./lib/directory-submissions.cjs').createSubmissionService({pool,dbState,auth,audit,accounts:providerAccounts}).register(app);
 require('./lib/provider-profiles.cjs').createProviderProfileService({pool,dbState,auth,audit,accounts:providerAccounts,subscriptions:providerSubscriptions}).register(app);
+const providerPhotos=require('./lib/provider-photos.cjs').createProviderPhotoService({pool,dbState,auth,audit,accounts:providerAccounts});
+providerPhotos.register(app);
 require('./lib/provider-ratings.cjs').createProviderRatingService({pool,dbState,accounts:providerAccounts,audit}).register(app);
 const providerCrm=require('./lib/provider-crm.cjs').createProviderCrmService({
   pool,dbState,accounts:providerAccounts,seal:contactService.seal,unseal:contactService.unseal,audit
@@ -541,7 +543,7 @@ const articleService = require('./lib/public-articles.cjs').createArticleService
 articleService.register(app);
 
 // Public catalog pagination v1
-require('./lib/public-catalog.cjs').registerPublicCatalog(app, { pool, dbState, unavailable, directoryShell, listingCards, root: ROOT, homeArticles: articleService.homeMarkup });
+require('./lib/public-catalog.cjs').registerPublicCatalog(app, { pool, dbState, unavailable, directoryShell, listingCards, root: ROOT, homeArticles: articleService.homeMarkup, providerPhotos });
 
 app.get('/api/public/categories', async (_req, res) => {
   try {
@@ -577,7 +579,8 @@ app.get('/api/public/listings/:slug', async (req, res) => {
   if (!rows[0]) return res.status(404).json({error:'Nem található.'});
   const x=rows[0];
   const {admin_notes,email_source_url,contact_disabled,free_until,subscription_free_until,...publicListing}=x;
-  res.json({...publicListing,profile_image_url:x.profile_image_id?'/media/'+x.profile_image_id:null,logo_image_url:x.logo_image_id?'/media/'+x.logo_image_id:null});
+  const photos=await providerPhotos.publicForListing(x.id);
+  res.json({...publicListing,...photos,profile_image_url:photos.cover_photo?.url||(x.profile_image_id?'/media/'+x.profile_image_id:null),logo_image_url:x.logo_image_id?'/media/'+x.logo_image_id:null});
 });
 
 // Registration and explicit provider extension now own directory applications.
@@ -648,7 +651,7 @@ app.delete('/api/admin/directory/listings/:id', auth, async(req,res)=>{await poo
 function directoryShell(title, body, options = {}) {
   return require('./lib/site-shell.cjs').siteShell(title, body, {
     active: 'szakemberek', bodyClass: 'directory-page',
-    styles: ['/catalog-design.css?v=folio-20261123'], ...options
+    styles: ['/catalog-design.css?v=folio-20261123','/provider-gallery.css?v=provider-photos-20261210'], ...options
   });
 }
 
@@ -659,14 +662,15 @@ function listingCards(rows) {
 app.get('/szolgaltato/:slug', async(req,res,next)=>{
   res.set('Cache-Control','no-store');
   const {rows}=await pool.query(`SELECT l.*,COALESCE(json_agg(DISTINCT jsonb_build_object('slug',c.slug,'name',c.name,'verification_level',c.verification_level,'group_name',c.group_name)) FILTER(WHERE c.id IS NOT NULL),'[]') AS categories FROM directory_listings l LEFT JOIN directory_listing_categories lc ON lc.listing_id=l.id LEFT JOIN directory_categories c ON c.id=lc.category_id WHERE l.slug=$1 AND l.status='published' AND mental_listing_entitled(l.id) GROUP BY l.id`,[req.params.slug]); const x=rows[0]; if(!x)return next();
-  const body = require('./lib/directory-views.cjs').renderProfile(x, {
+  const photos=await providerPhotos.publicForListing(x.id);
+  const body = require('./lib/directory-views.cjs').renderProfile({...x,...photos}, {
     contactMarkup: contactService.markup(x),
     ratingsMarkup: require('./lib/rating-views.cjs').renderRatingPanel({slug:x.slug})
   });
   res.type('html').send(directoryShell(x.name, body, {
     canonical:'/szolgaltato/'+encodeURIComponent(x.slug),description:x.short_description || '',
-    styles:['/catalog-design.css?v=folio-20261123','/service-ratings.css?v=readers-20261127'],
-    scripts:['/service-ratings.js?v=readers-20261127']
+    styles:['/catalog-design.css?v=folio-20261123','/service-ratings.css?v=readers-20261127','/provider-gallery.css?v=provider-photos-20261210'],
+    scripts:['/service-ratings.js?v=readers-20261127','/provider-gallery.js?v=provider-photos-20261210']
   }));
 });
 
