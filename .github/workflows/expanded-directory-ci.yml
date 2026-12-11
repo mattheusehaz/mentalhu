@@ -41,6 +41,13 @@ jobs:
           node --check statistics.js
           node --check admin/statistics-admin.js
           node --test scripts/test-site-statistics.cjs scripts/test-related-providers.cjs
+      - name: Verify article social images and crawler metadata
+        run: |
+          node --check lib/article-social-images.cjs
+          node --test scripts/test-article-social-images.cjs scripts/test-site-metadata.cjs
+          node scripts/test-article-social-preview-db.cjs
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci-local-only@127.0.0.1:5432/mentalhu_test
       - name: Verify geographic recommendations and private location preferences
         run: |
           node --check lib/hungary-locations.cjs

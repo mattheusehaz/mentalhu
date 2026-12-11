@@ -518,6 +518,7 @@ const readerLocation = require('./lib/reader-location.cjs').createReaderLocation
     MENTAL_GEO_TRUST_DO_HEADER: process.env.MENTAL_GEO_TRUST_DO_HEADER ?? (process.env.NODE_ENV === 'production' ? '1' : '0')
   }
 });
+require('./lib/article-social-images.cjs').createArticleSocialImageService({pool,dbState,root:ROOT}).register(app);
 const articleService = require('./lib/public-articles.cjs').createArticleService({pool,dbState,cleanHtml,readerLocation});
 articleService.register(app);
 
