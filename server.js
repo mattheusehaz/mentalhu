@@ -47,7 +47,7 @@ function unavailable(req, res) {
   return res.type('html').send(directoryShell('A katalógus átmenetileg nem elérhető', '<main id="tartalom" class="shell catalog-main"><section class="catalog-status"><p class="eyebrow">MENTÁL.HU KATALÓGUS</p><h1>A katalógus átmenetileg nem elérhető</h1><p>Az adatbázis-kapcsolat jelenleg nem működik. Kérjük, próbáld újra később.</p><a class="button button-green" href="/">Vissza a főoldalra</a></section></main>'));
 }
 app.set('trust proxy', 1);
-const {PIXEL_PAGES,PIXEL_ORIGIN,pixelEnabled}=require('./lib/barion-pixel.cjs');
+const {PIXEL_PAGES,PIXEL_ORIGIN,pixelEnabled,pixelConfig,pixelPagePath,createPixelRequestGuard,createPixelNoScriptHandler}=require('./lib/barion-pixel.cjs');
 const securityDirectives={
       defaultSrc: ["'self'"],
       imgSrc: ["'self'", 'data:', 'blob:'],
@@ -66,7 +66,13 @@ const paymentSecurity=helmet({referrerPolicy:{policy:'no-referrer'},contentSecur
   imgSrc:[...securityDirectives.imgSrc,PIXEL_ORIGIN],
   frameSrc:[PIXEL_ORIGIN]
 }}});
-app.use((req,res,next)=>(PIXEL_PAGES.has(req.path)&&pixelEnabled()?paymentSecurity:standardSecurity)(req,res,next));
+app.use((req,res,next)=>(pixelPagePath(req.path)&&pixelEnabled()?paymentSecurity:standardSecurity)(req,res,next));
+app.use(createPixelRequestGuard());
+app.get('/barion-pixel/noscript.gif',createPixelNoScriptHandler());
+app.get('/api/public/barion-pixel',(_req,res)=>{
+  const config=pixelConfig();
+  res.set({'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'}).json({configured:config.enabled,pixel_id:config.id||null,mode:config.mode,environment:config.environment,consent_version:config.consent_version,pages:[...PIXEL_PAGES]});
+});
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(cookieParser());

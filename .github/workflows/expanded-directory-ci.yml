@@ -68,6 +68,7 @@ jobs:
           node --check lib/provider-billing-admin.cjs
           node --check subscription.js
           node --check barion-pixel.js
+          node --test scripts/test-barion-pixel.cjs scripts/test-barion-pixel-server.cjs
           node --check admin/subscriptions.js
           node --test scripts/test-provider-subscriptions.cjs scripts/test-subscription-views.cjs scripts/test-billing-admin.cjs
           node --test scripts/test-provider-subscriptions-db.cjs scripts/test-billing-admin-db.cjs
@@ -170,6 +171,8 @@ jobs:
           echo "BROWSER_TOOLS=$RUNNER_TEMP/browser-tools/node_modules/playwright" >> "$GITHUB_ENV"
       - name: Verify native browser OAuth consent and callback
         run: node --test scripts/test-mcp-oauth-browser.cjs
+      - name: Verify Barion marketing consent and checkout event boundaries in browsers
+        run: node scripts/test-barion-pixel-browser.cjs
       - name: Verify real browser submission and administrative handling
         run: node scripts/test-contact-browser.cjs
       - name: Verify statistics dashboard and article provider sidebar

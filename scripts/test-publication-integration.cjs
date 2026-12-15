@@ -3,10 +3,9 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto');
-const fs=require('node:fs');
 const path=require('node:path');
-const vm=require('node:vm');
 const {barionConfig,createBarionClient}=require('../lib/barion.cjs');
+const {pixelContextAllowed}=require('../lib/barion-pixel.cjs');
 const {safeAccountNext}=require('../lib/provider-accounts.cjs');
 const {renderArticle,renderHomeFeatured}=require('../lib/article-views.cjs');
 const {createMcpArticleService}=require('../lib/mcp-articles.cjs');
@@ -18,9 +17,11 @@ test('one-time payments work independently of recurring approval while all merch
   assert.equal(barionConfig(env).ready,false,'a subscription still requires recurrence approval');
   assert.equal(barionConfig(env,{mode:'one_time'}).ready,true);
   assert.equal(barionConfig(env,{mode:'one_time'}).recurring_enabled,false);
-  for(const field of ['BARION_ENVIRONMENT','BARION_POS_KEY','BARION_PAYEE_EMAIL','BARION_PAYMENTS_ENABLED','BARION_PIXEL_ID']){
+  for(const field of ['BARION_ENVIRONMENT','BARION_POS_KEY','BARION_PAYEE_EMAIL','BARION_PAYMENTS_ENABLED']){
     assert.equal(barionConfig({...env,[field]:''},{mode:'one_time'}).ready,false,field);
   }
+  assert.equal(barionConfig({...env,BARION_PIXEL_ID:'invalid'},{mode:'one_time'}).ready,false);
+  assert.equal(barionConfig({...env,BARION_PIXEL_ENVIRONMENT:'sandbox'},{mode:'one_time'}).ready,false);
   let calls=0;
   const fetchImpl=async()=>{calls++;return {ok:true,json:async()=>({PaymentId:crypto.randomUUID()})};};
   await assert.rejects(createBarionClient({env,fetchImpl}).start({},crypto.randomUUID()),{code:'PAYMENTS_NOT_CONFIGURED'});
@@ -29,22 +30,15 @@ test('one-time payments work independently of recurring approval while all merch
   assert.equal(calls,1);
 });
 
-function pixelRun(pathname,search='',referrer=''){
-  const scripts=[],calls=[];
-  const window={location:{pathname,search,hash:'',origin:'https://mental.hu'},bp:(...args)=>calls.push(args)};
-  const document={currentScript:{dataset:{barionPixelId:'BP-1234567890-01'}},referrer,createElement:()=>({}),head:{appendChild:node=>scripts.push(node)}};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../barion-pixel.js'),'utf8'),{window,document,URL,URLSearchParams,Date});
-  return {scripts,calls};
-}
-
 test('the publication payment Pixel excludes manuscript URLs and sensitive query/referrer content',()=>{
   const id=crypto.randomUUID();
-  assert.equal(pixelRun('/fiokom/cikkfizetes','?id='+id).scripts.length,1);
-  assert.equal(pixelRun('/fiokom/cikkfizetes','?id='+id+'&paymentId='+crypto.randomUUID()).scripts.length,1);
-  for(const route of ['/fiokom/cikkek','/fiokom/ugyfelek','/api/provider/publications/'+id+'/preview'])assert.equal(pixelRun(route).scripts.length,0);
-  for(const query of ['?id=private-title','?id='+id+'&title=Private','?id='+id+'&note=Private'])assert.equal(pixelRun('/fiokom/cikkfizetes',query).scripts.length,0);
-  assert.equal(pixelRun('/fiokom/cikkfizetes','?id='+id,'https://mental.hu/fiokom/cikkek?title=Private').scripts.length,0);
-  assert.equal(pixelRun('/fiokom/elofizetes','?id='+id).scripts.length,0,'publication id is only accepted on the dedicated payment page');
+  const allowed=(path,search='',referrer='')=>pixelContextAllowed({path,search,referrer,origin:'https://mental.hu'});
+  assert(allowed('/fiokom/cikkfizetes','?id='+id));
+  assert(allowed('/fiokom/cikkfizetes','?id='+id+'&paymentId='+crypto.randomUUID()));
+  for(const route of ['/fiokom/cikkek','/fiokom/ugyfelek','/api/provider/publications/'+id+'/preview'])assert(!allowed(route));
+  for(const query of ['?id=private-title','?id='+id+'&title=Private','?id='+id+'&note=Private'])assert(!allowed('/fiokom/cikkfizetes',query));
+  assert(!allowed('/fiokom/cikkfizetes','?id='+id,'https://mental.hu/fiokom/cikkek?title=Private'));
+  assert(!allowed('/fiokom/elofizetes','?id='+id),'publication ID is only accepted on the dedicated payment page');
 });
 
 test('account return paths retain only the internal publication page and a valid opaque payment id',()=>{

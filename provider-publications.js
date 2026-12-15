@@ -52,7 +52,34 @@
   const badge=(status,publication={})=>'<span class="publication-badge" data-state="'+esc(status)+'">'+esc(publicationLabel({...publication,status},state.data||{}))+'</span>';
   const query=new URLSearchParams(location.search),requestedId=query.get('id')||'';
   const suppliedPayment=query.get('paymentId')||query.get('paymentid')||'';
-  const state={csrf:'',data:null,items:[],publication:null,loading:false,busy:false,dirty:false,imageDrafts:new Map(),sequence:0,page:1,pages:1,total:0,selectedId:UUID.test(requestedId)?requestedId:'',returnId:/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(suppliedPayment)?suppliedPayment:'',billingFilled:false,poll:null,pollCount:0,refreshAfter:0,refreshing:false,redirecting:false};
+  const state={csrf:'',data:null,items:[],publication:null,loading:false,busy:false,dirty:false,imageDrafts:new Map(),sequence:0,page:1,pages:1,total:0,selectedId:UUID.test(requestedId)?requestedId:'',returnId:/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(suppliedPayment)?suppliedPayment:'',billingFilled:false,poll:null,pollCount:0,refreshAfter:0,refreshing:false,redirecting:false,pendingId:'',pixelProductKey:''};
+  // The neutral payment page alone may report commerce. Never pass manuscript,
+  // account or billing objects to the optional, consent-managed Pixel helper.
+  function pixelCall(method,payload,wait=false){
+    if(!paymentMode)return wait?Promise.resolve():undefined;
+    let result;
+    try{
+      const pixel=window.MentalBarionPixel;
+      if(typeof pixel?.[method]!=='function')return wait?Promise.resolve():undefined;
+      result=pixel[method]('publication',payload);
+    }catch{return wait?Promise.resolve():undefined;}
+    const finished=Promise.resolve(result).catch(()=>{});
+    if(!wait)return;
+    return new Promise(resolve=>{const timer=setTimeout(resolve,250);finished.then(()=>{clearTimeout(timer);resolve();});});
+  }
+  function pixelPayment(payment){
+    if(!payment||payment.kind==='renewal'||Number(payment.refund_amount||0)>0)return null;
+    return {id:payment.id,payment_id:payment.payment_id,status:payment.status,gross:payment.gross,currency:payment.currency,environment:payment.environment,kind:payment.kind};
+  }
+  function paymentMatches(payment,id){
+    const normalized=String(id||'').replace(/-/g,'').toLowerCase();
+    return /^[a-f0-9]{32}$/.test(normalized)&&[payment?.id,payment?.payment_id].some(value=>String(value||'').replace(/-/g,'').toLowerCase()===normalized);
+  }
+  function pixelProduct(gross,environment){
+    if(typeof gross!=='number'||!Number.isFinite(gross))return;
+    const key=environment+':'+gross;if(state.pixelProductKey===key)return;
+    state.pixelProductKey=key;pixelCall('productView',{gross,environment});
+  }
   function notice(text,error=false,id='publicationMessage'){
     const node=$(id);if(!node)return;node.textContent=text||'';node.className='provider-message'+(error?' is-error':'');node.setAttribute('role',error?'alert':'status');
   }
@@ -65,7 +92,7 @@
     if(!response.ok){const error=new Error(data.error||'A művelet nem sikerült.');error.code=data.code;error.status=response.status;throw error;}
     return data;
   }
-  function loggedOut(){state.csrf='';stopPolling();$('publicationLoading').hidden=true;$('publicationLogin').hidden=false;if($('publicationApp'))$('publicationApp').hidden=true;if($('publicationPaymentApp'))$('publicationPaymentApp').hidden=true;}
+  function loggedOut(){state.csrf='';state.pendingId='';stopPolling();$('publicationLoading').hidden=true;$('publicationLogin').hidden=false;if($('publicationApp'))$('publicationApp').hidden=true;if($('publicationPaymentApp'))$('publicationPaymentApp').hidden=true;}
   function setBusy(busy){state.busy=busy;root.setAttribute('aria-busy',String(busy));root.querySelectorAll('input,textarea,select').forEach(control=>control.disabled=busy);if(paymentMode){updatePayButton();$('publicationPaymentRefresh').disabled=busy||state.refreshing;}else updateEditorActions();}
   function selectedPath(suffix=''){return '/api/provider/publications/'+encodeURIComponent(state.publication?.id||state.selectedId)+suffix;}
   function sameRevision(a,b){return typeof a==='string'&&a.length>0&&a===b;}
@@ -238,10 +265,12 @@
   function canPay(){return !state.busy&&!state.refreshing&&!state.redirecting&&Boolean(state.csrf)&&canOrderPublication(state.data||{});}
   function updatePayButton(){if($('publicationPay'))$('publicationPay').disabled=!canPay();}
   function renderPayment(data){
+    const paymentContext=state.returnId||state.pendingId;
     state.data=data;state.publication=data.publication;const p=data.publication;if(!p?.id)throw new Error('A megrendelés nem található.');state.selectedId=p.id;
     $('publicationPaymentApp').hidden=false;$('publicationLoading').hidden=true;$('publicationLogin').hidden=true;$('publicationRetry').hidden=true;
     $('publicationManuscriptLink').href='/fiokom/cikkek?id='+encodeURIComponent(p.id);
     const promotion=publicationPresentation(data,p),free=promotion.launch||promotion.free;
+    pixelProduct(free?0:data.plan?.gross,data.environment);
     const descriptions={approved:'A megjelenés megrendelhető a szerkesztőség által elfogadott változatra.',payment_pending:'A fizetés eredményét ellenőrizzük.',paid:'A fizetést a szolgáltató sikeresnek igazolta vissza. A közzététel következő lépését a szerkesztőség végzi.',published:'A fizetés teljesült, a megjelenés elkészült.',unpublished:'A megjelenés jelenleg szünetel. Ez önmagában nem jelent visszatérítést.',refunded:'A fizetés visszatérítését a szolgáltató visszaigazolta.'};
     if(promotion.free&&p.status==='published')descriptions.published='A cikk díjmentesen megjelent; megjelenési díjat nem kell fizetned.';
     if(promotion.free&&p.status==='unpublished')descriptions.unpublished='A díjmentesen megjelent cikk megjelenése szünetel. Az elfogadott változat újra megjelentetése nem jár új díjjal.';
@@ -254,6 +283,7 @@
     $('publicationPaymentFreeText').textContent=promotion.granted?'A díjmentességet a közzétett változathoz rögzítettük. Ehhez a megjelenéshez nem kapcsolódik későbbi fizetési kötelezettség.':'2027. március 31. napjának végéig, magyarországi idő szerint minden cikkmegjelenés díjmentes. A szerkesztőség a feltételek teljesülésekor közzéteheti az elfogadott változatot. A beküldés vagy elfogadás önmagában nem hosszabbítja meg a díjmentes időszakot.';
     $('publicationPaymentSummary').innerHTML=free?'<p class="publication-eyebrow">'+(promotion.granted?'Díjmentes megjelenés':'Díjmentes időszak')+'</p><strong>0 <span>Ft</span></strong><p>'+(promotion.granted?'A közzétett változathoz nem kapcsolódik megjelenési díj.':'2027. március 31. napjának végéig, bankkártya nélkül.')+'</p><hr><p>Az időszak után új cikkmegjelenés külön megrendeléssel: 10 000 Ft + áfa, bruttó 12 700 Ft / cikk, a tagságon felül.</p>':'<p class="publication-eyebrow">Tagsági kedvezmény</p><strong>12 700 <span>Ft</span></strong><p>10 000 Ft + 2 700 Ft áfa</p><hr><p>Egy elfogadott cikk megjelenése. Egyszeri díj a tagságon felül.</p>';
     const payments=paymentItems(data),pending=payments.find(payment=>pendingStatuses.has(payment.status));
+    state.pendingId=pending?.id||pending?.payment_id||'';
     const checkout=canOrderPublication(data);$('publicationCheckout').hidden=!checkout;
     $('publicationCheckoutForm').querySelectorAll('fieldset').forEach(field=>field.disabled=!checkout);
     $('publicationPaymentPending').hidden=!pending;
@@ -271,6 +301,10 @@
     if(!state.billingFilled&&data.billing){const form=$('publicationCheckoutForm');for(const key of ['billing_name','billing_tax_number','billing_postal_code','billing_city','billing_address','billing_country'])if(typeof data.billing[key]==='string'&&form.elements[key])form.elements[key].value=data.billing[key];state.billingFilled=true;}
     $('publicationPaymentHistorySection').hidden=!payments.length;$('publicationPaymentHistory').innerHTML=paymentTable(payments);updatePayButton();
     const returned=payments.find(payment=>[payment.id,payment.payment_id,payment.barion_payment_id].filter(Boolean).some(value=>String(value).replace(/-/g,'').toLowerCase()===state.returnId.replace(/-/g,'').toLowerCase()));
+    const outcome=payments.find(payment=>paymentMatches(payment,paymentContext));
+    if(!free&&['succeeded','failed','expired'].includes(outcome?.status)){
+      const payment=pixelPayment(outcome);if(payment)pixelCall('paymentResult',payment);
+    }
     if(state.returnId&&returned&&!pendingStatuses.has(returned.status)){notice(returned.status==='succeeded'?(returned.environment==='sandbox'?'A tesztfizetés sikeres. Ez nem jogosít éles cikkmegjelenésre.':'A fizetést sikeresen visszaigazoltuk. A közzétételt külön a szerkesztőség végzi.'):'A fizetés állapota: '+(labels[returned.status]||'ellenőrzés alatt')+'.',returned.status!=='succeeded'&&returned.status!=='refunded');state.returnId='';history.replaceState(null,'','/fiokom/cikkfizetes?id='+encodeURIComponent(p.id));}
     stopPolling();if(pending&&!['manual_review','uncertain'].includes(pending.status)&&state.pollCount<6&&!document.hidden)state.poll=setTimeout(()=>{state.pollCount++;void refreshPayment(true);},6500);
   }
@@ -285,12 +319,23 @@
   function setupPayment(){
     const next='/fiokom/cikkfizetes'+(state.selectedId?'?id='+encodeURIComponent(state.selectedId):'');$('publicationLoginLink').href='/belepes?next='+encodeURIComponent(next);
     $('publicationPaymentRefresh').addEventListener('click',()=>void refreshPayment());
+    let resumingPayment=false;
+    $('publicationPaymentResume').addEventListener('click',async event=>{
+      if(event.defaultPrevented)return;
+      const data=state.data||{},promotion=publicationPresentation(data),pending=paymentItems(data).find(payment=>pendingStatuses.has(payment.status));
+      const url=gatewayUrl(pending?.gateway_url||data.gateway_url),payment=pixelPayment(pending);
+      if(promotion.launch||promotion.free||$('publicationPaymentResume').hidden||!url||!payment||!['created','starting','pending'].includes(pending.status))return;
+      if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey){pixelCall('paymentStarted',payment);return;}
+      event.preventDefault();if(resumingPayment)return;resumingPayment=true;
+      try{await pixelCall('paymentStarted',payment,true);location.assign(url);}finally{resumingPayment=false;}
+    });
     $('publicationCheckoutForm').addEventListener('submit',async event=>{
       event.preventDefault();const form=event.currentTarget;if(!canPay())return;
       if(!form.reportValidity()){notice('Ellenőrizd a számlázási adatokat és jelöld be a külön nyilatkozatokat.',true,'publicationCheckoutMessage');return;}
       const body={expected_revision:state.publication.revision};for(const key of ['billing_name','billing_tax_number','billing_postal_code','billing_city','billing_address','billing_country'])body[key]=form.elements[key].value.trim();for(const key of ['terms_accepted','privacy_accepted','rights_accepted','service_start_accepted'])body[key]=form.elements[key].checked;
       setBusy(true);stopPolling();notice('A fizetés előkészítése…',false,'publicationCheckoutMessage');
-      try{const result=await api(selectedPath('/checkout'),{method:'POST',body});const url=gatewayUrl(result.gateway_url||result.payment?.gateway_url);if(url){state.redirecting=true;location.assign(url);return;}setBusy(false);renderPayment(result);notice(result.message||'A fizetés eredményét ellenőrizzük.',false,'publicationCheckoutMessage');}
+      pixelCall('beginCheckout',{gross:state.data?.plan?.gross,environment:state.data?.environment});
+      try{const result=await api(selectedPath('/checkout'),{method:'POST',body});const url=gatewayUrl(result.gateway_url||result.payment?.gateway_url);if(url){state.redirecting=true;const payment=pixelPayment(result.payment);if(payment)await pixelCall('paymentStarted',payment,true);location.assign(url);return;}if(result.payment?.id)state.pendingId=result.payment.id;setBusy(false);renderPayment(result);notice(result.message||'A fizetés eredményét ellenőrizzük.',false,'publicationCheckoutMessage');}
       catch(error){state.redirecting=false;if(error.status===401)loggedOut();else{notice(error.message,true,'publicationCheckoutMessage');try{const result=await api(selectedPath('/payment-summary'));setBusy(false);renderPayment(result);}catch{if(state.data){state.data.ready=false;setBusy(false);updatePayButton();}$('publicationRetry').hidden=false;notice('A fizetés állapota most nem ellenőrizhető. Frissítsd az oldalt, mielőtt új fizetést indítanál.',true);}}}
       finally{setBusy(false);}
     });

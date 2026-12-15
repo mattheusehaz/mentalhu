@@ -31,7 +31,9 @@ A titkokat a futó webkomponens környezeti változóihoz kell felvenni. A POS-k
 | `BARION_ENVIRONMENT` | `sandbox` a Barion tesztkörnyezethez; `production` az éles elfogadóhelyhez. Kötelező kifejezetten megadni. |
 | `BARION_POS_KEY` | Az adott környezethez tartozó Barion POSKey, titkos környezeti változóként. |
 | `BARION_PAYEE_EMAIL` | Ugyanahhoz az elfogadóhelyhez tartozó Barion-pénztárca e-mail-címe. |
-| `BARION_PIXEL_ID` | Az elfogadóhely saját Base Pixel azonosítója, `BP-xxxxxxxxxx-xx` alakban. Azonosító nélkül a fizetés nem indítható. |
+| `BARION_PIXEL_ID` | Opcionális felülírás. A tulajdonos által megadott éles, nyilvános azonosító alapértelmezésben `BP-1Hmbn0wbGR-58`; tesztkörnyezethez külön tesztazonosító szükséges. A POSKey továbbra is titkos és külön adat. |
+| `BARION_PIXEL_ENVIRONMENT` | A külön megadott Pixel-azonosító környezete: `production` vagy `sandbox`. A fizetéshez a két környezetnek egyeznie kell. |
+| `BARION_PIXEL_MODE` | Alapértelmezésben `full`: Base és külön hozzájárulásos Full események. A `base` és `off` kifejezett üzemeltetői felülírás. |
 | `BARION_RECURRING_ENABLED` | `true` csak a Barion ismétlődő fizetési jogosultságának engedélyezése után. |
 | `BARION_PAYMENTS_ENABLED` | `true` csak az elfogadóhely és az integráció megfelelő beállítása és kipróbálása után. Hiányában a fizetés kikapcsolt állapotú. |
 | `MENTAL_PUBLIC_URL` | Éles környezetben `https://mental.hu`. Meghatározza a visszatérési és callback URL-eket. |
@@ -47,7 +49,7 @@ Az admin előfizetésoldala csak a konfiguráltság tényét mutatja, titkos ér
 2. A fizetési célhoz a havi ismétlődő, fix összegű előfizetést kell feltüntetni, és az ismétlődő fizetést a Barionnal külön engedélyeztetni kell.
 3. Az elfogadóhely ellenőrzéséhez elérhető nyilvános oldalak: `/szolgaltatoi-elofizetes`, `/aszf`, `/fizetesi-tajekoztato`, `/fizetesi-adatkezeles`, `/impresszum`. A tényleges checkout belépés után `/fiokom/elofizetes`.
 4. A sandbox környezetben tesztelni kell sikeres, megszakított és lejárt fizetést, visszahívást, felhasználói visszatérést, megújulást és lemondást. Tesztfizetés nem hoz létre éles megjelenési jogosultságot és éles számlakészítési feladatot.
-5. A saját Base Pixel-azonosító, az éles POSKey és a fogadó e-mail megadása után, a Barion jóváhagyásának birtokában lehet bekapcsolni a két kapcsolót.
+5. A Pixel az elfogadási ellenőrzéshez már a fizetési kapcsolók bekapcsolása előtt működik. Az éles POSKey és a fogadó e-mail megadása, valamint a Barion jóváhagyása után lehet bekapcsolni a fizetési kapcsolókat. A 2027. március 31-ig tartó díjmentesség ettől még érvényes; addig új fizetős megrendelés nem indul.
 
 **A kód telepítése önmagában nem aktiválja az éles kártyaelfogadást.** A Barion szerződéses/üzleti jóváhagyása és a saját kulcsok szükségesek. A repository tesztjei hamis átjáróval futnak, nem indítanak valódi terhelést.
 
@@ -124,8 +126,8 @@ A PostgreSQL-teszt külön sémában fut és a végén eltávolítja azt. A tesz
 - [Fizetési források és Barion-egyenleg](https://docs.barion.com/FundingSources)
 - [PurchaseInformation](https://docs.barion.com/PurchaseInformation)
 
-## Adminisztráció és Base Pixel
+## Adminisztráció és Barion Pixel
 
 Az adminban az **Előfizetések és fizetések** nézet mutatja a beállítások állapotát, az előfizetéseket, fizetéseket és számlázási feladatokat. A `POST /api/admin/provider-subscriptions/link-listing` kifejezett adminműveletként kapcsolhat egy meglévő adatlapot egy aktív, e-mailben megerősített fiókhoz, tulajdonosi ellenőrzés után. A `POST /api/admin/provider-subscriptions/invoices/:id` már ténylegesen kiállított számla vagy jóváíró bizonylat számát és HTTPS-hivatkozását rögzíti; önmagában nem állít ki és nem küld ki számlát. Mindkét írás adminhitelesítést és a fiókrendszer CSRF-/origin-ellenőrzését igényli.
 
-A Base Pixel kizárólag a szolgáltatói vásárlás oldalain szerepel: `/szolgaltatoi-elofizetes`, `/fiokom/elofizetes`, `/fiokom/cikkfizetes`, `/aszf`, `/fizetesi-tajekoztato`, `/fizetesi-adatkezeles`. A magazin, az egészségügyi témájú adatlapok, a megkeresések, az olvasói fiók, a privát cikkbeküldő és a CRM nem töltik be. A fizetési oldalakra mutató belső belépési hivatkozások `noreferrer` beállítást kapnak, és ismeretlen vagy potenciálisan érzékeny URL-paraméter, fragment vagy előzményhivatkozás esetén a Pixel nem indul el. A CSP csak ezeken az oldalakon és beállított azonosító mellett engedélyezi a `https://pixel.barion.com` szkript-, kép-, kapcsolat- és iframe-forrásait. Full Pixel esemény vagy marketing-hozzájárulás nem kerül elküldésre. A Barion elfogadóhely ellenőrzésekor a szolgáltatói vásárlási folyamatot kell webáruházként bemutatni, és ezt az oldalkört a Barionnal ellenőriztetni.
+A Base Pixel a szolgáltatói vásárlás teljes oldalkörében szerepel: `/szolgaltatoi-elofizetes`, `/fiokom/elofizetes`, `/fiokom/cikkfizetes`, `/aszf`, `/fizetesi-tajekoztato`, `/fizetesi-adatkezeles`. A Full események külön, visszavonható marketinghozzájárulást igényelnek. A magazin, az egészségügyi témájú adatlapok, a megkeresések, az olvasói fiók, a privát kéziratszerkesztő, az admin és a CRM kizárt. A CSP csak a kereskedelmi oldalakon engedélyezi a `https://pixel.barion.com` szkript-, kép-, kapcsolat- és iframe-forrásait. Ismeretlen paraméterrel vagy érzékeny előzményhivatkozással érkező kérés először tisztított, `no-referrer` átirányítást kap; a kliens további ellenőrzése megelőzi a Pixel inicializálását. A beépítés, az események és az elfogadási ellenőrzés részletei: [BARION_PIXEL.md](BARION_PIXEL.md).
