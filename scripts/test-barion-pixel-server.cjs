@@ -50,6 +50,29 @@ test('commerce markup supplies complete configuration, while private and editori
   assert(!privacy.includes('nem kapcsol be Full Barion Pixelt'));
 });
 
+test('a malformed production override recovers only the host-locked public Pixel and never enables payments',()=>{
+  const production={NODE_ENV:'production',BARION_PIXEL_ID:'BP-placeholder',BARION_ENVIRONMENT:'production',
+    BARION_POS_KEY:crypto.randomUUID(),BARION_PAYEE_EMAIL:'merchant@example.test',BARION_PAYMENTS_ENABLED:'1',BARION_RECURRING_ENABLED:'1'};
+  const recovered=pixelConfig(production);
+  assert.equal(recovered.id,PRODUCTION_PIXEL_ID);
+  assert.equal(recovered.source,'owner-default');
+  assert.equal(recovered.invalid_override,true);
+  assert.equal(recovered.host,'mental.hu');
+  assert.equal(recovered.environment,'production');
+  assert.equal(recovered.enabled,true);
+  for(const mode of ['recurring','one_time']){
+    assert.equal(barionConfig(production,{mode}).ready,false,'Malformed environment must still block payment activation');
+    assert.equal(barionConfig({...production,BARION_PIXEL_ID:PRODUCTION_PIXEL_ID},{mode}).ready,true);
+  }
+  assert.equal(pixelConfig({...production,BARION_PIXEL_MODE:'off'}).enabled,false);
+  assert.equal(pixelConfig({...production,BARION_PIXEL_MODE:'base'}).mode,'base');
+  for(const changes of [{NODE_ENV:'test'},{BARION_ENVIRONMENT:'sandbox'},{BARION_PIXEL_ENVIRONMENT:'sandbox'}]){
+    const isolated=pixelConfig({...production,...changes});
+    assert.equal(isolated.id,'');assert.equal(isolated.enabled,false);
+  }
+  assert.equal(pixelConfig({...production,NODE_ENV:'test'}).source,'test-disabled');
+});
+
 test('unsafe commerce entry is redirected before vendor markup and preserves only actual payment identifiers',async()=>{
   const app=express();app.use(createPixelRequestGuard({env}));
   app.use((req,res)=>res.type('html').send('Clean commerce document'));
@@ -94,8 +117,9 @@ test('only known settings fragment and safe payment context may initialize the b
 
 test('JavaScript-free fallback cannot use the real production Pixel from a copied or local site',async()=>{
   const app=express();app.set('trust proxy',1);
-  app.get('/barion-pixel/noscript.gif',createPixelNoScriptHandler({env:{NODE_ENV:'development'}}));
-  assert.match(pixelNoScript('/szolgaltatoi-elofizetes',{NODE_ENV:'development'}),/src="\/barion-pixel\/noscript\.gif"/);
+  const recoveredEnv={NODE_ENV:'production',BARION_PIXEL_ID:'BP-placeholder'};
+  app.get('/barion-pixel/noscript.gif',createPixelNoScriptHandler({env:recoveredEnv}));
+  assert.match(pixelNoScript('/szolgaltatoi-elofizetes',recoveredEnv),/src="\/barion-pixel\/noscript\.gif"/);
   const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   const url='http://127.0.0.1:'+server.address().port+'/barion-pixel/noscript.gif';
   try{

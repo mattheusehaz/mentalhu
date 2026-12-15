@@ -17,6 +17,10 @@ test('Pixel is available for merchant review independently of payment enablement
   assert.match(pixelMarkup('/fiokom/elofizetes',env),/barion-pixel\.js/);
   assert.match(pixelMarkup('/fiokom/elofizetes',env),/data-barion-pixel-mode="full"/);
   for(const route of ['/','/cikkek','/cikk/szorongas','/fiokom','/fiokom/ugyfelek','/admin'])assert.equal(pixelMarkup(route,env),'');
-  assert.equal(pixelMarkup('/fiokom/elofizetes',{...env,BARION_PIXEL_ID:'<script>'}),'');
+  const recovered=pixelMarkup('/fiokom/elofizetes',{...env,BARION_PIXEL_ID:'<script>'});
+  assert.match(recovered,/data-barion-pixel-id="BP-1Hmbn0wbGR-58"/);
+  assert.match(recovered,/data-barion-host="mental.hu"/);
+  assert(!recovered.includes('<script>'),'A malformed override is never reflected into markup');
+  assert.equal(pixelMarkup('/fiokom/elofizetes',{...env,BARION_PIXEL_ID:'<script>',BARION_PIXEL_ENVIRONMENT:'sandbox'}),'');
   assert.equal(pixelMarkup('/fiokom/elofizetes',{...env,BARION_PIXEL_MODE:'off'}),'');
 });

@@ -23,6 +23,15 @@ kikapcsolt, és a frontend a kódba rögzített éles azonosítót csak a `menta
 HTTPS-eredeten engedi betölteni. A `BARION_PIXEL_MODE=base` vagy `off` kifejezett
 üzemeltetői felülírás; az elfogadóhely díjcsomagját önmagában nem módosítja.
 
+Ha egy korábbi, hibás formátumú `BARION_PIXEL_ID` maradt az éles környezetben,
+a nyilvános Pixel az itt rögzített tulajdonosi azonosítóra tér vissza. Ez csak
+production Pixel-környezetben, a `mental.hu` HTTPS-hostkorlátozásával történik;
+tesztfuttatásban és sandbox Pixel-környezetben nincs ilyen helyreállítás. A
+nyilvános állapot `source` és `invalid_override` mezője jelzi ezt, a hibás értéket
+nem közli. A fizetés aktiválása továbbra is tiltott hibás környezeti felülírás
+esetén: a tényleges fizetési indulás előtt a `BARION_PIXEL_ID` változót a helyes
+`BP-1Hmbn0wbGR-58` értékre kell javítani, vagy az elavult felülírást törölni kell.
+
 ## Hozzájárulás
 
 A marketingmérés alapállapotban kikapcsolt. Az azonos hangsúlyú engedélyező és

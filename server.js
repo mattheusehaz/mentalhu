@@ -71,7 +71,7 @@ app.use(createPixelRequestGuard());
 app.get('/barion-pixel/noscript.gif',createPixelNoScriptHandler());
 app.get('/api/public/barion-pixel',(_req,res)=>{
   const config=pixelConfig();
-  res.set({'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'}).json({configured:config.enabled,pixel_id:config.id||null,mode:config.mode,environment:config.environment,consent_version:config.consent_version,pages:[...PIXEL_PAGES]});
+  res.set({'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'}).json({configured:config.enabled,pixel_id:config.id||null,mode:config.mode,environment:config.environment,consent_version:config.consent_version,source:config.source,invalid_override:config.invalid_override,pages:[...PIXEL_PAGES]});
 });
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
